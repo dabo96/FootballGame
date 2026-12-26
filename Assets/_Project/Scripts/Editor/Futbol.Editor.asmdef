@@ -1,0 +1,9 @@
+{
+    "name": "Futbol.Editor",
+    "rootNamespace": "",
+    "references": [ "Futbol.Runtime" ],
+    "includePlatforms": [ "Editor" ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "autoReferenced": true
+}

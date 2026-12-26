@@ -1,0 +1,15 @@
+* text=auto
+*.fbx binary
+*.png binary
+*.jpg binary
+*.tga binary
+*.psd binary
+*.wav binary
+*.ogg binary
+*.mp3 binary
+*.unity -text merge=unityyamlmerge
+*.prefab -text merge=unityyamlmerge
+*.asset -text
+*.mat -text
+*.controller -text
+*.meta -text
