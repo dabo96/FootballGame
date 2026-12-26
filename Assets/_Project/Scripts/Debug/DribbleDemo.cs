@@ -1,9 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
-#if ENABLE_INPUT_SYSTEM
-using UnityEngine.InputSystem;
-#endif
 
 /// <summary>
 /// Demo de conducción. Mueve un jugador por la cancha y deja que el balón reaccione a los contactos.
@@ -14,7 +11,7 @@ using UnityEngine.InputSystem;
 /// cómo salió el balón. La traza del balón se colorea según desliza, rueda o vuela.
 ///
 /// Controles: WASD mover · Shift sprint · M cámara lenta · I control con intención · J toque largo · K pase raso · L parar
-///            T toques asistidos (pie virtual) · R reiniciar · C limpiar
+///            T toques asistidos (pie virtual) · R reiniciar · C limpiar (mando: ver MatchInput)
 /// </summary>
 public class DribbleDemo : MonoBehaviour
 {
@@ -40,12 +37,13 @@ public class DribbleDemo : MonoBehaviour
     public Animator character;
 
     [Header("Jugador")]
-    [Tooltip("Velocidad de trote (m/s). Con personaje: ajústala hasta que los pies no patinen")]
-    public float jogSpeed = 5f;
-    [Tooltip("Velocidad de carrera (m/s)")]
-    public float sprintSpeed = 8f;
-    public float acceleration = 10f;
-    public float turnSpeed = 540f;
+    [Tooltip("Ajustes de movimiento. Vacío = Resources/Ajustes/Movimiento")]
+    public PlayerMovementConfig movement;
+    public PlayerMovementConfig Movement => movement != null ? movement : movement = TuningAsset.Load<PlayerMovementConfig>(PlayerMovementConfig.AssetName);
+    float jogSpeed { get => Movement.jogSpeed; set => Movement.jogSpeed = value; }
+    float sprintSpeed { get => Movement.sprintSpeed; set => Movement.sprintSpeed = value; }
+    float turnSpeed => Movement.turnSpeed;
+    public float acceleration => Movement.acceleration;
     public float bodyRadius = 0.25f;
     [Tooltip("Distancia horizontal máxima del jugador al balón para los toques asistidos")]
     public float reach = 0.8f;
@@ -110,6 +108,8 @@ public class DribbleDemo : MonoBehaviour
     [System.NonSerialized] public Vector3 overrideVelocity, overrideFacing;
     public Vector3 Facing => facing;
     public float SprintSpeed => sprintSpeed;
+    /// <summary>Entrada del jugador (teclado y mando); la comparten la demo y el tiro.</summary>
+    public MatchInput Controls { get; private set; }
 
     // Entrada
     Vector2 moveInput;
@@ -146,6 +146,12 @@ public class DribbleDemo : MonoBehaviour
 
     // ───────────────────────────── Ciclo de vida ─────────────────────────────
 
+    void Awake()
+    {
+        Controls = GetComponent<MatchInput>();
+        if (Controls == null) Controls = gameObject.AddComponent<MatchInput>();
+    }
+
     void Start()
     {
         Shader shader = Shader.Find("Sprites/Default");
@@ -161,6 +167,7 @@ public class DribbleDemo : MonoBehaviour
             if (facing.sqrMagnitude < 0.5f) facing = Vector3.forward;
         }
         else BuildCapsulePlayer();
+        if (player.GetComponent<FixedStepInterpolator>() == null) player.gameObject.AddComponent<FixedStepInterpolator>();
 
         if (HasCharacter && intentionalControl)
         {
@@ -262,34 +269,16 @@ public class DribbleDemo : MonoBehaviour
 
     void ReadInput()
     {
-        wantLong = wantPass = wantStop = false;
-#if ENABLE_INPUT_SYSTEM
-        Keyboard kb = Keyboard.current;
-        if (kb == null) { moveInput = Vector2.zero; return; }
-        moveInput = new Vector2((kb.dKey.isPressed ? 1f : 0f) - (kb.aKey.isPressed ? 1f : 0f),
-                                (kb.wKey.isPressed ? 1f : 0f) - (kb.sKey.isPressed ? 1f : 0f));
-        sprint = kb.leftShiftKey.isPressed;
-        wantLong = kb.jKey.wasPressedThisFrame;
-        wantPass = kb.kKey.wasPressedThisFrame;
-        wantStop = kb.lKey.wasPressedThisFrame;
-        if (kb.mKey.wasPressedThisFrame) slowMotion = !slowMotion;
-        if (kb.iKey.wasPressedThisFrame && dribble != null) dribble.controlEnabled = !dribble.controlEnabled;
-        if (kb.tKey.wasPressedThisFrame) autoDribble = !autoDribble;
-        if (kb.rKey.wasPressedThisFrame) ResetBall();
-        if (kb.cKey.wasPressedThisFrame) ClearAll();
-#elif ENABLE_LEGACY_INPUT_MANAGER
-        moveInput = new Vector2((Input.GetKey(KeyCode.D) ? 1f : 0f) - (Input.GetKey(KeyCode.A) ? 1f : 0f),
-                                (Input.GetKey(KeyCode.W) ? 1f : 0f) - (Input.GetKey(KeyCode.S) ? 1f : 0f));
-        sprint = Input.GetKey(KeyCode.LeftShift);
-        wantLong = Input.GetKeyDown(KeyCode.J);
-        wantPass = Input.GetKeyDown(KeyCode.K);
-        wantStop = Input.GetKeyDown(KeyCode.L);
-        if (Input.GetKeyDown(KeyCode.M)) slowMotion = !slowMotion;
-        if (Input.GetKeyDown(KeyCode.I) && dribble != null) dribble.controlEnabled = !dribble.controlEnabled;
-        if (Input.GetKeyDown(KeyCode.T)) autoDribble = !autoDribble;
-        if (Input.GetKeyDown(KeyCode.R)) ResetBall();
-        if (Input.GetKeyDown(KeyCode.C)) ClearAll();
-#endif
+        moveInput = Controls.Move;
+        sprint = Controls.Sprint;
+        wantLong = Controls.LongTouchPressed;
+        wantPass = Controls.PassPressed;
+        wantStop = Controls.StopPressed;
+        if (Controls.SlowMotionPressed) slowMotion = !slowMotion;
+        if (Controls.ToggleControlPressed && dribble != null) dribble.controlEnabled = !dribble.controlEnabled;
+        if (Controls.ToggleAssistPressed) autoDribble = !autoDribble;
+        if (Controls.ResetPressed) ResetBall();
+        if (Controls.ClearPressed) ClearAll();
     }
 
     void MovePlayer(float dt)
@@ -299,7 +288,7 @@ public class DribbleDemo : MonoBehaviour
         float target = sprint ? sprintSpeed : jogSpeed;
         bool hasInput = wish.sqrMagnitude > 0.01f;
         InputDirection = hasInput ? wish.normalized : Vector3.zero;
-        TargetSpeed = hasInput ? target : 0f;
+        TargetSpeed = hasInput ? target * wish.magnitude : 0f;   // con el stick a medias se corre y se empuja el balón más despacio
         if (movementOverride)
         {
             // El tiro decide dónde colocarse: se frena y se acomoda junto al balón (con un límite de aceleración realista)
@@ -638,6 +627,7 @@ public class DribbleDemo : MonoBehaviour
         {
             GUILayout.Space(6);
             dribble.controlEnabled = GUILayout.Toggle(dribble.controlEnabled, " Control con intención (IK) [I]");
+            GUI.changed = false;
             dribble.mode = (DribbleController.ContactMode)GUILayout.Toolbar((int)dribble.mode, ModeNames);
             dribble.preferredFoot = (DribbleController.Foot)GUILayout.Toolbar((int)dribble.preferredFoot, PreferredFootNames);
             if (dribble.mode == DribbleController.ContactMode.Planificado)
@@ -645,6 +635,7 @@ public class DribbleDemo : MonoBehaviour
             GUILayout.Label(dribble.InPossession ? "Balón en posesión" : "Balón suelto");
             GUILayout.Label($"Fuerza de conducción: {dribble.touchFactor:F2} × velocidad del jugador");
             dribble.touchFactor = GUILayout.HorizontalSlider(dribble.touchFactor, 1.05f, 2f);
+            if (GUI.changed) dribble.Config.MarkDirty();
 
             DribbleController.TouchReport rep = dribble.LastReport;
             if (rep.valid)
@@ -672,10 +663,12 @@ public class DribbleDemo : MonoBehaviour
             }
 
             GUILayout.Space(4);
+            GUI.changed = false;
             GUILayout.Label($"Velocidad de trote: {jogSpeed:F1} m/s");
             jogSpeed = GUILayout.HorizontalSlider(jogSpeed, 1.5f, 7f);
             GUILayout.Label($"Velocidad de carrera: {sprintSpeed:F1} m/s");
             sprintSpeed = GUILayout.HorizontalSlider(sprintSpeed, Mathf.Max(jogSpeed + 0.5f, 3f), 10f);
+            if (GUI.changed) Movement.MarkDirty();
             GUILayout.Label("Ajústalas hasta que los pies no patinen sobre el césped.");
         }
 
@@ -699,7 +692,9 @@ public class DribbleDemo : MonoBehaviour
         LegendRow(SlideColor, "deslizando");
         LegendRow(RollColor, "rodando");
         LegendRow(AirColor, "en el aire");
-        GUILayout.Label("WASD mover · Shift sprint · M cámara lenta · I control\nEspacio (mantener) tirar · 1–5 tipo de golpe\nJ toque largo · K pase raso · L parar (pie virtual)");
+        GUILayout.Label("WASD mover · Shift sprint · M cámara lenta · I control\nEspacio (mantener) tirar · 1–5 tipo de golpe\nJ toque largo · K pase raso · L parar (pie virtual)\n" +
+                        "Mando: stick mover · RB/R1 sprint · X/□ tirar · cruceta ←→ tipo de golpe\n" +
+                        "A/✕ pase raso · Y/△ toque largo · B/○ parar · Start reiniciar");
 
         GUILayout.EndScrollView();
         GUILayout.EndArea();

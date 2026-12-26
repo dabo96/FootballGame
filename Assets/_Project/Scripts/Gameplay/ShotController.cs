@@ -1,15 +1,12 @@
 using System;
 using UnityEngine;
-#if ENABLE_INPUT_SYSTEM
-using UnityEngine.InputSystem;
-#endif
 
 /// <summary>
 /// Tiro con contacto 100 % físico.
 /// Regla: el código decide el GESTO (lo que el jugador intenta), nunca el resultado. El balón solo reacciona al
 /// collider del botín según dónde lo golpeó, a qué velocidad y con qué ángulo.
 ///
-///  1. Intención: dirección (WASD al soltar), potencia (mantener Espacio) y tipo de golpe (1–5 o el menú).
+///  1. Intención: dirección (WASD al soltar), potencia (mantener Espacio) y tipo de golpe (1–5, cruceta o el menú).
 ///  2. Gesto: el tipo define cómo se intenta golpear (superficie del pie, inclinación del contacto, barrido).
 ///     Se elige el pie, se planifica el instante de contacto con la predicción del balón y se coloca el pie de apoyo.
 ///  3. Error humano: pequeñas desviaciones en el gesto (dirección del pie, punto de contacto, velocidad, timing)
@@ -53,60 +50,39 @@ public class ShotController : MonoBehaviour
     public DribbleDemo demo;
     public DribbleController dribble;
 
-    [Header("Tipos de golpe (valores iniciales validados con el modelo físico; ajustables)")]
-    public ShotType[] types =
-    {
-        //            nombre      superficie            vMin vMax  elev  lado barrido  vert  zona    tronco cadera lateral
-        new ShotType("Potente",  FootSurface.Empeine,  14f, 27f, 11f,  0f,   0f,   0f, 0.07f,   -6f,    0f,   6f),
-        new ShotType("Colocado", FootSurface.Interior,  9f, 19f, 10f,  0f,   0f,   0f, 0.05f,    0f,   35f,   8f),
-        new ShotType("Comba",    FootSurface.Interior, 11f, 22f, 15f, -2f,  25f,   0f, 0.05f,    5f,   40f,  12f),
-        new ShotType("Exterior", FootSurface.Exterior, 11f, 22f, 13f,  2f, -25f,   0f, 0.06f,    0f,  -20f,   4f),
-        new ShotType("Picado",   FootSurface.Empeine,   7f, 15f, 38f,  0f,   0f, -22f, 0.09f,   15f,    0f,   6f),
-    };
+    [Tooltip("Ajustes de tiro. Vacío = Resources/Ajustes/Tiro")]
+    public ShotConfig config;
+    public ShotConfig Config => config != null ? config : config = TuningAsset.Load<ShotConfig>(ShotConfig.AssetName);
+
     public int typeIndex = 0;
     public DribbleController.Foot preferredFoot = DribbleController.Foot.Derecho;
 
-    [Header("Carga")]
-    [Tooltip("Segundos manteniendo Espacio para llegar a potencia máxima")]
-    public float chargeTime = 1f;
-
-    [Header("Ventana de golpeo (relativa al jugador, m)")]
-    public float strikeNear = 0.15f, strikeFar = 0.75f;
-    [Tooltip("Lateral aceptable del balón hacia el lado del pie que golpea")]
-    public float strikeInner = -0.15f, strikeOuter = 0.45f;
-    public float minLeadTime = 0.2f, maxLeadTime = 1.2f;
-
-    [Header("Colocación del cuerpo")]
-    [Tooltip("Posición del cuerpo respecto al balón en el contacto: detrás (m) y hacia el lado del pie de apoyo (m)")]
-    public float bodyBack = 0.35f, bodySide = 0.12f;
-
-    [Header("Postura (el cuerpo se acomoda para que la pierna llegue al gesto)")]
-    public bool adjustPosture = true;
-    [Tooltip("Fracción del largo de la pierna que se considera alcanzable con comodidad")]
-    [Range(0.8f, 1f)] public float reachFraction = 0.94f;
-    [Tooltip("Máximo que baja la cadera doblando la pierna de apoyo (m)")] public float maxLowering = 0.25f;
-    [Tooltip("Máximo que el cuerpo se adelanta hacia el balón (m)")] public float maxBodyShift = 0.15f;
-
-    [Header("Gesto")]
-    [Tooltip("Recorrido curvo del pie en el swing (m), desde atrás y arriba hasta el punto más bajo")] public float swingLength = 0.5f;
-    [Tooltip("Tramo recto final antes del contacto (m): el pie llega al balón en línea recta, en la dirección del golpe")]
-    public float straightLength = 0.22f;
-    public float followThroughTime = 0.25f;
-    [Tooltip("Pie de apoyo: separación lateral del balón y retraso (m)")] public float plantSide = 0.28f, plantBack = 0.05f;
-
-    [Header("Error humano (aplicado al gesto, nunca al balón)")]
-    public bool humanError = true;
-    [Tooltip("Desviación típica de la dirección del contacto y del pie (°) con potencia baja y en condiciones ideales")]
-    public float angleError = 0.8f;
-    [Tooltip("Desviación típica relativa de la velocidad del pie")]
-    public float speedError = 0.03f;
-    [Tooltip("Desviación típica del instante de contacto (s): con el balón en movimiento cambia dónde se golpea")]
-    public float timingError = 0.006f;
-    public float weakFootFactor = 1.7f;
-
-    [Header("Precisión del contacto")]
-    [Tooltip("Subpasos del balón durante el golpe (más = contacto más exacto con pies rápidos)")]
-    public int shotSubsteps = 24;
+    // Accesos directos a los ajustes (los valores viven en el asset)
+    ShotType[] types => Config.types;
+    float chargeTime => Config.chargeTime;
+    float strikeNear => Config.strikeNear;
+    float strikeFar => Config.strikeFar;
+    float strikeInner => Config.strikeInner;
+    float strikeOuter => Config.strikeOuter;
+    float minLeadTime => Config.minLeadTime;
+    float maxLeadTime => Config.maxLeadTime;
+    float bodyBack => Config.bodyBack;
+    float bodySide => Config.bodySide;
+    bool adjustPosture => Config.adjustPosture;
+    float reachFraction => Config.reachFraction;
+    float maxLowering => Config.maxLowering;
+    float maxBodyShift => Config.maxBodyShift;
+    float swingLength => Config.swingLength;
+    float straightLength => Config.straightLength;
+    float followThroughTime => Config.followThroughTime;
+    float plantSide => Config.plantSide;
+    float plantBack => Config.plantBack;
+    public bool humanError { get => Config.humanError; set => Config.humanError = value; }
+    float angleError => Config.angleError;
+    float speedError => Config.speedError;
+    float timingError => Config.timingError;
+    float weakFootFactor => Config.weakFootFactor;
+    int shotSubsteps => Config.shotSubsteps;
 
     // Medidas reglamentarias (iguales a la escena generada)
     const float GoalLineZ = 52.5f, GoalHalfWidth = 3.66f, GoalHeight = 2.44f;
@@ -171,10 +147,16 @@ public class ShotController : MonoBehaviour
         rightLeg = LegLength(HumanBodyBones.RightUpperLeg, HumanBodyBones.RightLowerLeg, HumanBodyBones.RightFoot, rightLeg);
         leftLeg = LegLength(HumanBodyBones.LeftUpperLeg, HumanBodyBones.LeftLowerLeg, HumanBodyBones.LeftFoot, leftLeg);
 
-        typeNames = new string[types.Length];
-        for (int i = 0; i < types.Length; i++) typeNames[i] = $"{i + 1}. {types[i].name}";
+        RefreshTypeNames();
         ballTexture = MakeCircleTexture(96);
         dotTexture = MakeDotTexture(14);
+    }
+
+    void RefreshTypeNames()
+    {
+        typeNames = new string[types.Length];
+        for (int i = 0; i < types.Length; i++) typeNames[i] = $"{i + 1}. {types[i].name}";
+        typeIndex = Mathf.Clamp(typeIndex, 0, Mathf.Max(0, types.Length - 1));
     }
 
     void Start()
@@ -202,24 +184,11 @@ public class ShotController : MonoBehaviour
 
     void ReadInput()
     {
-        bool down = false, up = false;
-        int typeKey = -1;
-#if ENABLE_INPUT_SYSTEM
-        Keyboard kb = Keyboard.current;
-        if (kb == null) return;
-        down = kb.spaceKey.wasPressedThisFrame;
-        up = kb.spaceKey.wasReleasedThisFrame;
-        if (kb.digit1Key.wasPressedThisFrame) typeKey = 0;
-        if (kb.digit2Key.wasPressedThisFrame) typeKey = 1;
-        if (kb.digit3Key.wasPressedThisFrame) typeKey = 2;
-        if (kb.digit4Key.wasPressedThisFrame) typeKey = 3;
-        if (kb.digit5Key.wasPressedThisFrame) typeKey = 4;
-#elif ENABLE_LEGACY_INPUT_MANAGER
-        down = Input.GetKeyDown(KeyCode.Space);
-        up = Input.GetKeyUp(KeyCode.Space);
-        for (int i = 0; i < 5; i++) if (Input.GetKeyDown(KeyCode.Alpha1 + i)) typeKey = i;
-#endif
-        if (typeKey >= 0 && typeKey < types.Length) typeIndex = typeKey;
+        MatchInput input = demo != null ? demo.Controls : null;
+        if (input == null) return;
+        bool down = input.ShootPressed, up = input.ShootReleased;
+        if (input.ShotTypeKey >= 0 && input.ShotTypeKey < types.Length) typeIndex = input.ShotTypeKey;
+        if (input.ShotTypeStep != 0) typeIndex = (typeIndex + input.ShotTypeStep + types.Length) % types.Length;
         if (down && phase == Phase.Idle)
         {
             phase = Phase.Charging; chargeStart = Time.time; power = 0f; tracking = false;
@@ -645,14 +614,16 @@ public class ShotController : MonoBehaviour
 
     void OnGUI()
     {
-        if (typeNames == null) return;
+        if (typeNames == null || types.Length == 0) return;
+        if (typeNames.Length != types.Length) RefreshTypeNames();   // se añadieron o quitaron tipos en el asset
         DrawChargeBar();
         float w = 300f;
         GUILayout.BeginArea(new Rect(Screen.width - w - 10f, 10f, w, Screen.height - 20f), GUI.skin.box);
 
-        GUILayout.Label("Tiro — mantén Espacio para cargar, suelta para tirar");
+        GUILayout.Label("Tiro — mantén Espacio (mando: X / □), suelta para tirar");
         typeIndex = GUILayout.SelectionGrid(typeIndex, typeNames, 2);
-        humanError = GUILayout.Toggle(humanError, " Error humano en el gesto");
+        bool error = GUILayout.Toggle(humanError, " Error humano en el gesto");
+        if (error != humanError) { humanError = error; Config.MarkDirty(); }
 
         Rect bar = GUILayoutUtility.GetRect(w - 20f, 16f);
         GUI.Box(bar, GUIContent.none);

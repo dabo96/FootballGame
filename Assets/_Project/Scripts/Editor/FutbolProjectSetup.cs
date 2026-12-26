@@ -44,13 +44,25 @@ public static class FutbolProjectSetup
         if (ball >= 0)
             for (int i = 0; i < 32; i++) Physics.IgnoreLayerCollision(ball, i, true);
 
-        Time.fixedDeltaTime = 0.01f;   // 100 Hz; el balón hace además 8 subpasos internos
-        Time.maximumDeltaTime = 0.1f;
+        SaveTimeSettings();   // 100 Hz; el balón hace además 8 subpasos internos
         Physics.gravity = new Vector3(0f, -9.81f, 0f);
 
+        TuningAssetSetup.EnsureAssets();
         AssetDatabase.SaveAssets();
         Debug.Log("Fútbol: proyecto configurado. Revisa Project Settings > Time (Fixed Timestep = 0.01) " +
                   "y Project Settings > Physics (la fila 'Ball' de la matriz debe quedar desmarcada).");
+    }
+
+    /// <summary>
+    /// Asignar Time.fixedDeltaTime en el editor solo cambia el valor en memoria: si no se marca el TimeManager
+    /// como modificado, Unity no lo guarda y al reabrir el proyecto vuelve a 0.02.
+    /// </summary>
+    public static void SaveTimeSettings()
+    {
+        SimulationSettings.Apply();
+        Object[] timeManager = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/TimeManager.asset");
+        if (timeManager.Length > 0 && timeManager[0] != null) EditorUtility.SetDirty(timeManager[0]);
+        AssetDatabase.SaveAssets();
     }
 
     static void EnsureFolders()
