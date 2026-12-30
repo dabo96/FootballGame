@@ -279,6 +279,17 @@ public class BallPhysics : MonoBehaviour
         return ResolveContact(ref state, contactNormal.normalized, footVelocity, invOther, restitution, friction, 0f);
     }
 
+    /// <summary>Balón bajo la suela: rueda con el pie hacia 'velocity', con un cambio máximo por llamada (m/s).
+    /// Es un contacto sostenido, no un golpe. Devuelve el impulso aplicado.</summary>
+    public Vector3 RollUnderFoot(Vector3 velocity, float maxChange)
+    {
+        Vector3 before = state.velocity;
+        Vector3 h = Vector3.MoveTowards(new Vector3(before.x, 0f, before.z), new Vector3(velocity.x, 0f, velocity.z), maxChange);
+        state.velocity = new Vector3(h.x, Mathf.Min(before.y, 0f), h.z);
+        state.angularVelocity = Vector3.Cross(Vector3.up, h) / radius;
+        return mass * (state.velocity - before);
+    }
+
     public void Teleport(Vector3 position)
     {
         state = default;

@@ -1,0 +1,36 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 57df8c62fd5f3804abe119903c19290f, type: 3}
+  m_Name: Conduccion
+  m_EditorClassIdentifier: Futbol.Runtime::DribbleConfig
+  mode: 0
+  touchFactor: 1.2
+  minBallSpeed: 1.5
+  cooldown: 0.15
+  directionTolerance: 12
+  avoidAccidentalContacts: 1
+  possessionRadius: 1.3
+  preferredFoot: 0
+  laneOffset: 0.12
+  laneSettleTime: 0.8
+  zoneNear: 0.3
+  urgentNear: 0.15
+  zoneFar: 0.8
+  zoneHalfWidth: 0.4
+  maxBallHeight: 0.2
+  minLeadTime: 0.15
+  maxLeadTime: 0.5
+  backswing: 0.2
+  followThroughTime: 0.15
+  cushionRestitution: 0.1
+  setupTouchFactor: 0.95
+  setupLaneOffset: 0.15

@@ -14,6 +14,7 @@ using UnityEngine.InputSystem;
 ///  Parar              L                 B / ○
 ///  Reiniciar balón    R                 Start / Options
 ///  Cámara lenta       M                 Select / Share
+///  Cambiar cámara     V                 pulsar stick derecho
 ///  Pruebas            I control con intención · T toques asistidos · C limpiar
 /// </summary>
 [DefaultExecutionOrder(-500)]   // leer antes que los scripts que consumen la entrada
@@ -29,6 +30,7 @@ public class MatchInput : MonoBehaviour
     public bool StopPressed { get; private set; }
     public bool ResetPressed { get; private set; }
     public bool SlowMotionPressed { get; private set; }
+    public bool CameraPressed { get; private set; }
     public bool ToggleControlPressed { get; private set; }
     public bool ToggleAssistPressed { get; private set; }
     public bool ClearPressed { get; private set; }
@@ -37,11 +39,12 @@ public class MatchInput : MonoBehaviour
     /// <summary>−1 / +1 al pulsar la cruceta: tipo de golpe anterior o siguiente.</summary>
     public int ShotTypeStep { get; private set; }
 
-    InputActionMap map;
-    InputAction move, sprint, shoot, pass, longTouch, stop, reset, slowMotion, toggleControl, toggleAssist, clear, previousType, nextType;
-    readonly InputAction[] typeKeys = new InputAction[5];
+    // NonSerialized: si se recompila con el juego en marcha quedan en null y OnEnable las reconstruye
+    [System.NonSerialized] InputActionMap map;
+    [System.NonSerialized] InputAction move, sprint, shoot, pass, longTouch, stop, reset, slowMotion, camera, toggleControl, toggleAssist, clear, previousType, nextType;
+    [System.NonSerialized] readonly InputAction[] typeKeys = new InputAction[5];
 
-    void Awake()
+    void Build()
     {
         map = new InputActionMap("Partido");
 
@@ -60,6 +63,7 @@ public class MatchInput : MonoBehaviour
         stop = Button("Parar", "<Keyboard>/l", "<Gamepad>/buttonEast");
         reset = Button("Reiniciar", "<Keyboard>/r", "<Gamepad>/start");
         slowMotion = Button("Camara lenta", "<Keyboard>/m", "<Gamepad>/select");
+        camera = Button("Camara", "<Keyboard>/v", "<Gamepad>/rightStickPress");
         toggleControl = Button("Control con intencion", "<Keyboard>/i");
         toggleAssist = Button("Toques asistidos", "<Keyboard>/t");
         clear = Button("Limpiar", "<Keyboard>/c");
@@ -75,9 +79,14 @@ public class MatchInput : MonoBehaviour
         return action;
     }
 
-    void OnEnable() => map.Enable();
-    void OnDisable() => map.Disable();
-    void OnDestroy() => map.Dispose();
+    void OnEnable()
+    {
+        if (map == null) Build();   // también tras recompilar con el juego en marcha: las acciones no se conservan
+        map.Enable();
+    }
+
+    void OnDisable() => map?.Disable();
+    void OnDestroy() => map?.Dispose();
 
     void Update()
     {
@@ -90,6 +99,7 @@ public class MatchInput : MonoBehaviour
         StopPressed = stop.WasPressedThisFrame();
         ResetPressed = reset.WasPressedThisFrame();
         SlowMotionPressed = slowMotion.WasPressedThisFrame();
+        CameraPressed = camera.WasPressedThisFrame();
         ToggleControlPressed = toggleControl.WasPressedThisFrame();
         ToggleAssistPressed = toggleAssist.WasPressedThisFrame();
         ClearPressed = clear.WasPressedThisFrame();

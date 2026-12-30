@@ -2,12 +2,15 @@ using UnityEngine;
 
 /// <summary>
 /// Conducción con intención para un personaje Humanoid.
-///  1. Planifica: predice la trayectoria del balón y busca el momento en que entra en la zona de toque
-///     delante del jugador. Elige pie (el del lado del balón) y superficie (interior, exterior o empeine)
-///     según hacia dónde hay que empujarlo.
-///  2. Física inversa: con el mismo modelo de impulso de BallPhysics despeja la velocidad que debe llevar
-///     el pie para que el balón salga con la velocidad deseada (dirección del joystick × factor).
-///  3. IK: lleva el pie al punto de contacto con preparación, golpe y acompañamiento.
+///  1. Decide cuándo: toca si el jugador está por alcanzar el balón o si cambió la dirección pedida. Si puede elegir,
+///     lo hace cuando el pie que conduce va hacia adelante en la zancada.
+///  2. Decide a dónde: predice dónde estará el jugador tras el toque (PlayerMotor.Predict, giros incluidos) y manda
+///     el balón a encontrarse allí con él.
+///  3. Física inversa: con el mismo modelo de impulso de BallPhysics despeja la velocidad que debe llevar el pie.
+///  4. IK: toca con el pie que en ese momento va adelante en la zancada y corrige su animación lo justo para llegar.
+///  5. Al detenerse, pisa el balón con la suela y se queda con él.
+/// Si la dirección cambia a mitad de un toque, lo cancela y planifica otro; si al llegar el momento el balón quedó
+/// fuera de alcance, el toque falla.
 /// Modos de contacto:
 ///  - Planificado: el impulso se aplica en el instante previsto con el modelo físico (fiable, para jugar).
 ///  - Físico puro: el impulso lo genera el collider del pie movido por IK (para medir qué tan fiel es la IK).
@@ -21,7 +24,9 @@ public class DribbleController : MonoBehaviour
     public enum ContactMode { Planificado, FisicoPuro }
 
     public BallPhysics ball;
-    public DribbleDemo demo;
+    public PlayerMotor motor;
+    /// <summary>Toque dado por el controlador: (descripción, punto, impulso, velocidad del pie).</summary>
+    public event System.Action<string, Vector3, Vector3, Vector3> TouchApplied;
 
     [Header("Control")]
     public bool controlEnabled = true;
@@ -32,26 +37,35 @@ public class DribbleController : MonoBehaviour
 
     // Accesos directos a los ajustes (los valores viven en el asset)
     public ContactMode mode { get => Config.mode; set => Config.mode = value; }
-    public float touchFactor { get => Config.touchFactor; set => Config.touchFactor = value; }
-    float minBallSpeed => Config.minBallSpeed;
+    float jogDistance => Config.jogDistance;
+    float sprintDistance => Config.sprintDistance;
+    float jogInterval => Config.jogInterval;
+    float sprintInterval => Config.sprintInterval;
+    float turnInterval => Config.turnInterval;
+    float maxBallChange => Config.maxBallChange;
+    float jogError => Config.jogError;
+    float sprintError => Config.sprintError;
     float cooldown => Config.cooldown;
     float directionTolerance => Config.directionTolerance;
+    float turnLeadTime => Config.turnLeadTime;
     public bool avoidAccidentalContacts { get => Config.avoidAccidentalContacts; set => Config.avoidAccidentalContacts = value; }
     float possessionRadius => Config.possessionRadius;
     public Foot preferredFoot { get => Config.preferredFoot; set => Config.preferredFoot = value; }
     float laneOffset => Config.laneOffset;
-    float laneSettleTime => Config.laneSettleTime;
     float zoneNear => Config.zoneNear;
-    float urgentNear => Config.urgentNear;
     float zoneFar => Config.zoneFar;
     float zoneHalfWidth => Config.zoneHalfWidth;
     float maxBallHeight => Config.maxBallHeight;
+    float reach => Config.reach;
     float minLeadTime => Config.minLeadTime;
     float maxLeadTime => Config.maxLeadTime;
+    float trapSpeed => Config.trapSpeed;
+    float trapDistance => Config.trapDistance;
+    float trapHold => Config.trapHold;
+    float maxFootCorrection => Config.maxFootCorrection;
     float backswing => Config.backswing;
     float followThroughTime => Config.followThroughTime;
     float cushionRestitution => Config.cushionRestitution;
-    float setupTouchFactor => Config.setupTouchFactor;
     float setupLaneOffset => Config.setupLaneOffset;
 
     public struct TouchReport
@@ -79,14 +93,28 @@ public class DribbleController : MonoBehaviour
     BallSurface rightFoot, leftFoot;
     Collider rightFootCol, rightShinCol, rightInstepCol, leftFootCol, leftShinCol, leftInstepCol;
 
-    bool touching, struck, cushion;
+    bool touching, struck, cushion, turning;
     Foot foot = Foot.Derecho;
     FootSurface surface;
     float tStart, tSwing, tContact, tEnd, lastEnd = -10f;
-    Vector3 desiredVelocity, footVelocity, ankleAtContact, swingStart, startLocal;
+    Vector3 footVelocity, ankleAtContact, swingStart, startLocal;
     Quaternion footRotation;
     TouchReport report;
     bool inPossession, measuring;
+    bool trapping, trapContact, pulling;
+    float changedSince = -1f;   // desde cuándo está pendiente tocar el balón para lo que se pide ahora
+    Vector3 lastInput;
+    float trapStart, stillSince;
+
+    // Corrección de cada pie sobre su animación, relativa al cuerpo. Cambia a velocidad limitada: aunque el toque se
+    // cancele o cambie de pie, nunca hay un salto de un frame a otro.
+    struct FootGoal { public Vector3 offset; public float rotationWeight; public Quaternion rotation; }
+    FootGoal rightGoal, leftGoal;
+    const float MaxCorrectionSpeed = 7f, ReleaseSpeed = 4f;
+
+    bool missed;                 // el último toque planificado no llegó: sigue pendiente
+    bool owned;                  // el último toque fue nuestro y el balón sigue cerca
+    Vector3 servedDirection;     // dirección pedida cuando se dio (o planificó) el último toque
 
     // ───────────────────────────── Ciclo de vida ─────────────────────────────
 
@@ -121,79 +149,270 @@ public class DribbleController : MonoBehaviour
 
     void FixedUpdate()
     {
-        if (ball == null || demo == null || rightFoot == null || leftFoot == null) return;
+        if (ball == null || motor == null || rightFoot == null || leftFoot == null) return;
         float now = Time.fixedTime;
         if (suspended)
         {
             if (touching) { touching = false; lastEnd = now; }
             measuring = false;
-            inPossession = false;
+            inPossession = owned = missed = trapping = false;
             SetLegColliders(Foot.Derecho, true);
             SetLegColliders(Foot.Izquierdo, true);
             return;
         }
         UpdatePossession();
         if (measuring) MeasureResult(now);
+        if (trapping) { UpdateTrap(now); return; }
+        if (CanTrap()) { StartTrap(now); return; }
+        bool changed = IntentChanged();
+        // Seguro: el balón nunca retiene al jugador más de un momento por cada orden suya
+        Vector3 input = motor.InputDirection;
+        if ((!changed && !touching) || (input - lastInput).sqrMagnitude > 0.01f) changedSince = -1f;
+        lastInput = input;
+        if (changed && changedSince < 0f) changedSince = now;
+        if (changedSince >= 0f && now - changedSince > 1.2f && !touching)
+        {
+            owned = missed = changed = false;
+            changedSince = -1f;
+        }
+        if (touching && changed && mode == ContactMode.Planificado)
+        {
+            // Ya no es lo que pide el jugador: se abandona (o se acorta el acompañamiento) y se planifica otro
+            if (struck) EndTouch(); else { touching = false; report.valid = false; }
+            lastEnd = now - cooldown;
+        }
+        StayWithBall();
         if (touching) { UpdateTouch(now); return; }
-        if (!controlEnabled || now - lastEnd < cooldown) return;
-        TryPlan(now);
+        if (!controlEnabled || (!changed && now - lastEnd < cooldown)) return;
+        if (!TryPlan(now, changed)) { if (owned) GuideToBall(changed); else SeekLooseBall(); }
     }
 
     // ───────────────────────────── 1. Planificación ─────────────────────────────
 
-    void TryPlan(float now)
+    bool IntentChanged()
+    {
+        if (!owned) return false;
+        if (missed && !touching) return true;
+        Vector3 input = motor.InputDirection;
+        bool stopNow = input.sqrMagnitude < 0.01f, stopBefore = servedDirection.sqrMagnitude < 0.01f;
+        if (stopNow || stopBefore) return stopNow != stopBefore;
+        return Vector3.Angle(input, servedDirection) > directionTolerance;
+    }
+
+    float SprintAmount => Mathf.InverseLerp(5f, 8f, motor.TargetSpeed);
+
+    /// <summary>Recorre los próximos instantes con las trayectorias previstas del balón y del jugador y planifica el
+    /// toque en el primero que sirva.</summary>
+    bool TryPlan(float now, bool changed)
     {
         BallPhysics.State s = ball.CurrentState;
-        Vector3 inputDir = demo.InputDirection;
-        bool wantsStop = inputDir.sqrMagnitude < 0.01f;
-        if (wantsStop && Flat(s.velocity).magnitude < 0.4f) return;   // ya está controlado
+        Vector3 input = motor.InputDirection;
+        bool stop = input.sqrMagnitude < 0.01f;
+        if (stop && Flat(s.velocity).magnitude < 0.4f) { servedDirection = Vector3.zero; return false; }   // ya está controlado
 
-        Vector3 playerPos = transform.position;
-        Vector3 playerVel = Flat(demo.PlayerVelocity);
-        Vector3 fwd = Flat(transform.forward).normalized;
-        Vector3 right = Vector3.Cross(Vector3.up, fwd);
-        Vector3 baseDesired = wantsStop ? Vector3.zero
-                                        : inputDir * Mathf.Max(minBallSpeed, demo.TargetSpeed * (holdTouches ? setupTouchFactor : touchFactor));
+        bool standing = motor.Velocity.magnitude < 2.5f;   // casi parado puede pisarla hacia cualquier lado, también hacia atrás
+        float distance = Mathf.Lerp(jogDistance, sprintDistance, SprintAmount);
+        float first = changed ? turnLeadTime : minLeadTime;
+        float h = Time.fixedDeltaTime / ball.substeps, t = 0f;
 
-        // Simular el balón hacia adelante y revisar cada instante en que esté dentro de la zona de toque:
-        // se toca en el primero en que haga falta (no solo cuando entra en la zona).
-        float h = Time.fixedDeltaTime / ball.substeps;
-        float t = 0f, nextSample = minLeadTime;
-        bool firstSample = true;
-        while (t < maxLeadTime)
+        // Si hay prisa y ningún pie llega a tiempo en buena posición, se usa el primer instante posible
+        bool hasFallback = false;
+        BallPhysics.State fallback = s;
+        float fallbackTime = 0f;
+        Vector3 fallbackForward = Vector3.forward;
+        Foot fallbackFoot = preferredFoot;
+
+        PlayerMotor.Body p = motor.Predict(first);
+        for (float sample = first; sample <= maxLeadTime; sample += 0.02f)
         {
-            ball.Integrate(ref s, h);
-            t += h;
-            if (t < nextSample) continue;
-            nextSample += 0.02f;
-
-            bool urgent = firstSample;
-            firstSample = false;
-
+            if (sample > first) motor.Advance(ref p, 0.02f);
+            if (hasFallback && sample > fallbackTime + 0.2f) break;
+            for (; t < sample; t += h) ball.Integrate(ref s, h);
             if (s.position.y - ball.groundHeight - ball.radius > maxBallHeight) continue;
-            Vector3 rel = Flat(s.position - (playerPos + playerVel * t));
+
+            Vector3 fwd = p.Facing, right = Vector3.Cross(Vector3.up, fwd);
+            Vector3 rel = Flat(s.position - p.position);
             float ahead = Vector3.Dot(rel, fwd), lateral = Vector3.Dot(rel, right);
-            float near = urgent ? urgentNear : zoneNear;
-            if (ahead < near || ahead > zoneFar || Mathf.Abs(lateral) > zoneHalfWidth) continue;
 
-            // Pie: el del lado del balón; si va centrado, el preferido
-            // Al perfilarse para tirar, el balón se lleva hacia el pie que va a golpear
-            Foot f = holdTouches ? setupFoot
-                   : lateral > 0.06f ? Foot.Derecho : lateral < -0.06f ? Foot.Izquierdo : preferredFoot;
+            bool urgent = changed || stop || (ahead < zoneNear && ahead > -0.3f);   // cambio de intención, o casi lo pisa
+            if (urgent) { if (rel.magnitude > reach || (ahead < -0.2f && !standing)) continue; }
+            else if (ahead < zoneNear || ahead > Mathf.Min(zoneFar, distance + 0.03f) || Mathf.Abs(lateral) > zoneHalfWidth) continue;
 
-            // Carril: además de la dirección pedida, cada toque devuelve el balón delante del pie que conduce
-            Vector3 desired = baseDesired;
-            if (!wantsStop)
+            // El pie lo decide la zancada, no el lado: es el que en ese instante va adelante
+            bool natural = StrideFoot(sample, lateral, urgent, out Foot f);
+            if (holdTouches) { natural &= f == setupFoot; f = setupFoot; }
+            float outward = f == Foot.Derecho ? lateral : -lateral;
+            natural &= outward > -0.3f;                                             // sin cruzar demasiado las piernas
+            if (natural && (urgent || holdTouches || f == preferredFoot || outward > 0.2f))
             {
-                float laneTarget = (f == Foot.Derecho ? 1f : -1f) * (holdTouches ? setupLaneOffset : laneOffset);
-                float correction = Mathf.Clamp((laneTarget - lateral) / laneSettleTime, -1.5f, 1.5f);
-                desired += right * correction;
+                BuildPlan(s, sample, now, stop, f, fwd);
+                return true;
             }
+            if (urgent && !hasFallback)
+            {
+                hasFallback = true;
+                fallback = s; fallbackTime = sample; fallbackForward = fwd; fallbackFoot = f;
+            }
+        }
+        if (!hasFallback) return false;
+        BuildPlan(fallback, fallbackTime, now, stop, fallbackFoot, fallbackForward);
+        return true;
+    }
 
-            if (!NeedsTouch(s.velocity, desired, wantsStop) && !(urgent && ahead < zoneNear)) continue;
-            BuildPlan(s, t, now, desired, wantsStop, f, fwd);
+    // Fase de la zancada en la que cada tobillo está más adelantado, medida en los clips de trote y carrera
+    const float LeftForwardPhase = 0.2f, RightForwardPhase = 0.7f;
+
+    /// <summary>Pie que estará adelante dentro de 'time' segundos. Devuelve si además está en buena posición para tocar.</summary>
+    bool StrideFoot(float time, float lateral, bool urgent, out Foot f)
+    {
+        if (!motor.TryGetStride(time, out float phase))   // parado o arrancando: el del lado del balón
+        {
+            f = lateral > 0.06f ? Foot.Derecho : lateral < -0.06f ? Foot.Izquierdo : preferredFoot;
+            return true;
+        }
+        float left = Mathf.Abs(Mathf.DeltaAngle(phase * 360f, LeftForwardPhase * 360f)) / 360f;
+        float right = Mathf.Abs(Mathf.DeltaAngle(phase * 360f, RightForwardPhase * 360f)) / 360f;
+        f = right <= left ? Foot.Derecho : Foot.Izquierdo;
+        return Mathf.Min(left, right) < (urgent ? 0.13f : 0.09f);
+    }
+
+    const float PullInterval = 0.3f, MaxPull = 6f;
+
+    /// <summary>Dónde se reencontrarán el balón y el jugador, y dentro de cuánto, si se toca dentro de 'lead' segundos.</summary>
+    Vector3 MeetingPoint(float lead, bool stop, Foot f, out float interval)
+    {
+        interval = pulling ? PullInterval : turning || stop ? turnInterval : Mathf.Lerp(jogInterval, sprintInterval, SprintAmount);
+        if (pulling)   // el jugador espera a que el balón lo adelante: basta con dejarlo delante de él
+            return transform.position + motor.InputDirection * 0.8f
+                 + Vector3.Cross(Vector3.up, motor.InputDirection) * (preferredFoot == Foot.Derecho ? laneOffset : -laneOffset);
+        PlayerMotor.Body p = motor.Predict(lead + interval);
+        Vector3 fwd = stop ? p.Facing : motor.InputDirection, right = Vector3.Cross(Vector3.up, fwd);
+        float lane = holdTouches ? (setupFoot == Foot.Derecho ? setupLaneOffset : -setupLaneOffset)
+                                 : (preferredFoot == Foot.Derecho ? laneOffset : -laneOffset);
+        return p.position + fwd * Mathf.Lerp(jogDistance, sprintDistance, SprintAmount) + right * lane;
+    }
+
+    // ───────────────────────────── Parar con la suela ─────────────────────────────
+
+    /// <summary>Se está deteniendo, ya va despacio y tiene el balón delante, a mano.</summary>
+    bool CanTrap()
+    {
+        if (touching && !(struck && cushion)) return false;   // tras amortiguar, el mismo gesto continúa pisando el balón
+        if (!owned || !controlEnabled || holdTouches || mode != ContactMode.Planificado) return false;
+        if (motor.InputDirection.sqrMagnitude > 0.01f || motor.Velocity.magnitude > trapSpeed) return false;
+        BallPhysics.State s = ball.CurrentState;
+        float speed = Flat(s.velocity).magnitude;
+        if (speed > 4.5f || (speed < 0.1f && motor.Velocity.magnitude < 0.1f)) return false;
+        Vector3 rel = Flat(s.position - transform.position), fwd = motor.Facing;
+        float ahead = Vector3.Dot(rel, fwd), lateral = Vector3.Dot(rel, Vector3.Cross(Vector3.up, fwd));
+        return ahead > 0.15f && ahead < reach && Mathf.Abs(lateral) < 0.35f && s.position.y - ball.groundHeight - ball.radius < 0.05f;
+    }
+
+    void StartTrap(float now)
+    {
+        trapping = true;
+        touching = false;
+        trapContact = false;
+        trapStart = now;
+        stillSince = -1f;
+        measuring = missed = false;
+        servedDirection = Vector3.zero;
+        // En la frenada apoya el izquierdo delante: el libre es el derecho, salvo que el balón quede muy a la izquierda
+        Vector3 rel = Flat(ball.CurrentState.position - transform.position);
+        foot = Vector3.Dot(rel, Vector3.Cross(Vector3.up, motor.Facing)) > -0.15f ? Foot.Derecho : Foot.Izquierdo;
+    }
+
+    void UpdateTrap(float now)
+    {
+        BallPhysics.State s = ball.CurrentState;
+        Vector3 fwd = motor.Facing, right = Vector3.Cross(Vector3.up, fwd);
+        Vector3 rel = Flat(s.position - transform.position);
+        if (motor.InputDirection.sqrMagnitude > 0.01f || rel.magnitude > reach + 0.15f || s.position.y - ball.groundHeight - ball.radius > 0.1f)
+        {
+            trapping = false;   // sale jugando, o se le escapó
+            lastEnd = now - cooldown;
             return;
         }
+        if (now - trapStart < 0.12f) return;   // el pie sube al balón
+
+        // El balón rueda bajo la suela y acompaña al cuerpo hasta quedar delante de él
+        Vector3 spot = transform.position + fwd * trapDistance + right * (foot == Foot.Derecho ? 0.1f : -0.1f);
+        Vector3 velocity = motor.Velocity + Flat(spot - s.position) * 6f;
+        Vector3 J = ball.RollUnderFoot(velocity, 40f * Time.fixedDeltaTime);
+        if (!trapContact)
+        {
+            trapContact = true;
+            report = new TouchReport { valid = true, finished = true, contacted = true, description = $"{FootName(foot)} · suela (parada)" };
+            TouchApplied?.Invoke(report.description, s.position + Vector3.up * ball.radius, J, Vector3.zero);
+        }
+        bool still = motor.Velocity.magnitude < 0.05f && Flat(ball.CurrentState.velocity).magnitude < 0.15f;
+        if (!still) stillSince = -1f;
+        else if (stillSince < 0f) stillSince = now;
+        else if (now - stillSince > trapHold) { trapping = false; lastEnd = now; }
+    }
+
+    /// <summary>
+    /// El jugador no corre más que su balón: si lo lleva a la espalda (acaba de darse la vuelta y el balón viene hacia
+    /// el lado pedido), sale despacio hasta que lo adelanta. Si quedó atrás y no viene, hace falta otro toque.
+    /// </summary>
+    void StayWithBall()
+    {
+        if (!owned || motor.movementOverride || motor.InputDirection.sqrMagnitude < 0.01f) return;
+        if (servedDirection.sqrMagnitude < 0.01f || Vector3.Angle(motor.InputDirection, servedDirection) > directionTolerance) return;
+        if (touching && !struck && !turning) return;
+        BallPhysics.State s = ball.CurrentState;
+        Vector3 rel = Flat(s.position - transform.position), input = motor.InputDirection;
+        float along = Vector3.Dot(rel, input), coming = Vector3.Dot(Flat(s.velocity), input);
+        if (along > 0.25f) return;
+        if (touching && !struck) { motor.Guide(input * Mathf.Min(motor.TargetSpeed, 1.5f)); return; }   // aún no lo ha arrastrado
+        if (coming > 1f && rel.magnitude < 2f)
+        {
+            float pass = coming - (0.4f - along) / 0.25f;   // velocidad con la que el balón lo adelanta en un cuarto de segundo
+            motor.Guide(input * Mathf.Min(motor.TargetSpeed, Mathf.Max(pass, 0.6f)));
+        }
+        else if (!touching) missed = true;
+    }
+
+    /// <summary>Balón suelto cerca y más o menos hacia donde corre: lo encara en vez de pasar de largo.</summary>
+    void SeekLooseBall()
+    {
+        if (motor.movementOverride || motor.InputDirection.sqrMagnitude < 0.01f) return;
+        BallPhysics.State s = ball.CurrentState;
+        if (s.position.y - ball.groundHeight - ball.radius > 0.5f) return;
+        Vector3 rel = Flat(s.position - transform.position);
+        float distance = rel.magnitude;
+        if (distance > 3.5f || distance < 0.2f) return;
+        Vector3 v = Flat(s.velocity);
+        if (Vector3.Dot(v, rel) > 0f && v.magnitude > motor.TargetSpeed) return;   // se escapa más rápido de lo que corre
+        float t = distance / Mathf.Max(1f, motor.TargetSpeed);
+        Vector3 there = Flat(s.position + v * t - transform.position);
+        if (Vector3.Angle(there, motor.InputDirection) < 50f) motor.Guide(there.normalized * motor.TargetSpeed);
+    }
+
+    /// <summary>Con el balón en su poder pero lejos del pie, el jugador corre a alcanzarlo antes de seguir su camino.</summary>
+    void GuideToBall(bool changed)
+    {
+        if (motor.movementOverride) return;
+        BallPhysics.State s = ball.CurrentState;
+        Vector3 rel = Flat(s.position - transform.position);
+        bool stop = motor.InputDirection.sqrMagnitude < 0.01f;
+        if (stop && Flat(s.velocity).magnitude < 0.4f) return;
+        if (!changed && !stop && Vector3.Dot(rel, motor.Facing) > 0f && Mathf.Abs(Vector3.Dot(rel, Vector3.Cross(Vector3.up, motor.InputDirection))) < zoneHalfWidth * 0.6f
+            && rel.magnitude < 1.2f) return;   // va bien encaminado
+
+        // Punto de encuentro: el primero al que llega corriendo a tope (recuperar el balón es siempre un esfuerzo máximo)
+        float top = motor.Config.sprintSpeed + 0.5f;
+        Vector3 v = Flat(s.velocity);
+        Vector3 there = Vector3.zero;
+        float speed = 0f;
+        for (int i = 1; i <= 24; i++)
+        {
+            float t = i * 0.05f;
+            there = Flat(s.position + v * t - transform.position);
+            speed = Mathf.Max(0f, there.magnitude - 0.6f) / t;
+            if (speed <= top) break;
+        }
+        if (speed > 0.5f) motor.Guide(there.normalized * Mathf.Min(speed, top));   // si ya está al lado, manda el jugador
     }
 
     /// <summary>
@@ -206,36 +425,33 @@ public class DribbleController : MonoBehaviour
         Vector3 rel = Flat(s.position - transform.position);
         float height = s.position.y - ball.groundHeight - ball.radius;
         // Aunque la conducción esté desactivada [I], el jugador no patea el balón sin querer al acercarse
+        if (rel.magnitude > 4f || height > 0.6f) owned = missed = false;
         inPossession = rel.magnitude < possessionRadius
-                       && Vector3.Dot(rel, Flat(transform.forward)) > -0.2f
+                       && (owned || Vector3.Dot(rel, Flat(transform.forward)) > -0.2f)   // al pivotar con el balón pasa junto a las piernas
                        && height < maxBallHeight;
 
-        bool disable = mode == ContactMode.Planificado && (touching || (avoidAccidentalContacts && inPossession));
+        bool disable = mode == ContactMode.Planificado && (touching || trapping || (avoidAccidentalContacts && inPossession));
         SetLegColliders(Foot.Derecho, !disable);
         SetLegColliders(Foot.Izquierdo, !disable);
     }
 
-    bool NeedsTouch(Vector3 ballVelocity, Vector3 desired, bool stop)
+    void BuildPlan(BallPhysics.State s, float leadTime, float now, bool stop, Foot chosenFoot, Vector3 fwd)
     {
-        Vector3 v = Flat(ballVelocity);
-        if (stop) return v.magnitude > 0.4f;
-        if (v.magnitude < 0.3f) return true;
-        float along = Vector3.Dot(v, desired.normalized);
-        return Vector3.Angle(v, desired) > directionTolerance || along < desired.magnitude * 0.8f;
-    }
-
-    bool BuildPlan(BallPhysics.State s, float leadTime, float now, Vector3 desired, bool stop, Foot chosenFoot, Vector3 fwd)
-    {
-        if ((desired - Flat(s.velocity)).magnitude < 0.25f) return false;
-
         foot = chosenFoot;
         measuring = false;   // un toque nuevo reemplaza la medición pendiente del anterior
+        cushion = stop;
+        turning = stop || Vector3.Angle(motor.InputDirection, Flat(s.velocity)) > 25f;
+        servedDirection = motor.InputDirection;
+        // Balón delante y salida hacia atrás casi parado: lo arrastra con la suela en vez de golpearlo
+        Vector3 toBall = Flat(ball.CurrentState.position - transform.position);
+        pulling = !stop && motor.Velocity.magnitude < 2.5f && Vector3.Dot(toBall.normalized, motor.InputDirection) < -0.3f;
+        Vector3 meet = MeetingPoint(leadTime, stop, foot, out float interval);
         BallSurface fs = foot == Foot.Derecho ? rightFoot : leftFoot;
 
         // Superficie: empujar hacia el lado del otro pie = interior; hacia afuera = exterior; recto = empeine
         float e = stop ? cushionRestitution : fs.restitution;
         float M = Mathf.Max(0.1f, fs.effectiveMass);
-        Vector3 u = SolveTouch(s, desired, M, e, fs.friction, out Vector3 n);   // n = dirección del empuje
+        Vector3 u = SolveTouch(s, meet, interval, M, e, fs.friction, out Vector3 n);   // n = dirección del empuje
 
         float turn = Vector3.SignedAngle(fwd, n, Vector3.up);          // + derecha, − izquierda
         float inward = foot == Foot.Derecho ? -turn : turn;
@@ -250,8 +466,9 @@ public class DribbleController : MonoBehaviour
         Vector3 contact = s.position - n * ball.radius;
         footRotation = FootRotation(surface, foot, n, fwd);
         ankleAtContact = contact - footRotation * SurfacePoint(surface, foot);
+        if (pulling) SolePose(s.position, motor.Facing, out ankleAtContact, out footRotation);
 
-        float swing = Mathf.Clamp(backswing / Mathf.Max(footVelocity.magnitude, 0.5f), 0.06f, Mathf.Max(0.06f, leadTime - 0.06f));
+        float swing = Mathf.Clamp(backswing / Mathf.Max(footVelocity.magnitude, 0.5f), 0.04f, Mathf.Max(0.04f, leadTime - 0.06f));
         swingStart = ankleAtContact - footVelocity * swing + Vector3.up * 0.03f;
 
         Transform ankle = animator.GetBoneTransform(foot == Foot.Derecho ? HumanBodyBones.RightFoot : HumanBodyBones.LeftFoot);
@@ -261,46 +478,48 @@ public class DribbleController : MonoBehaviour
         tContact = now + leadTime;
         tSwing = tContact - swing;
         tEnd = tContact + followThroughTime;
-        desiredVelocity = desired;
-        cushion = stop;
         touching = true;
         struck = false;
 
         report = new TouchReport
         {
             valid = true,
-            description = $"{FootName(foot)} · {SurfaceName(surface)}{(stop ? " (parada)" : "")}",
-            planned = desired
+            description = $"{FootName(foot)} · {(pulling ? "suela" : SurfaceName(surface))}{(stop ? " (parada)" : turning ? " (giro)" : "")}",
+            planned = RollingVelocityAfter(s, n, u, M, e, fs.friction)
         };
-        return true;
     }
 
     // ───────────────────────────── 2. Física inversa ─────────────────────────────
 
     /// <summary>
-    /// Velocidad del pie para que el balón termine RODANDO con 'desiredRolling' (horizontal).
-    ///  - Empuje limpio: la componente tangencial del pie iguala la de la superficie del balón en el contacto,
-    ///    así la fricción no lo desvía ni lo aplasta contra el césped; solo actúa el impulso normal.
-    ///  - Compensación del deslizamiento: tras el toque el balón conserva su giro anterior y desliza hasta volver
-    ///    a rodar, perdiendo parte de la velocidad. Se simula ese tramo y se ajusta el objetivo inmediato.
+    /// Velocidad del pie para que el balón esté en 'meet' al cabo de 'interval' segundos.
+    /// Tras un toque el balón desliza y luego rueda, y en ese tramo cambia mucho de velocidad: en vez de aproximarlo,
+    /// se simula el recorrido completo y se corrige el golpe hasta que llega.
+    ///  - Empuje limpio: el pie acompaña la superficie del balón, así la fricción no lo desvía ni lo aplasta.
     /// </summary>
-    Vector3 SolveTouch(BallPhysics.State s, Vector3 desiredRolling, float M, float e, float mu, out Vector3 n)
+    Vector3 SolveTouch(BallPhysics.State s, Vector3 meet, float interval, float M, float e, float mu, out Vector3 n)
     {
-        Vector3 target = desiredRolling;
+        Vector3 v0 = Flat(s.velocity), change = Flat(meet - s.position) / interval - v0;
         n = Vector3.zero;
         Vector3 u = Vector3.zero;
-        for (int k = 0; k < 3; k++)
+        for (int k = 0; k < 6; k++)
         {
-            Vector3 dv = target - Flat(s.velocity);
-            if (dv.sqrMagnitude < 1e-4f) break;
-            n = dv.normalized;
-            u = SolveImmediate(s, n, target, M, e, mu);
-            target += desiredRolling - RollingVelocityAfter(s, n, u, M, e, mu);
+            change = Vector3.ClampMagnitude(change, pulling ? MaxPull : maxBallChange);
+            n = change.sqrMagnitude > 1e-4f ? change.normalized : Flat(transform.forward).normalized;
+            u = SolveImmediate(s, n, v0 + change, M, e, mu);
+            Vector3 miss = Flat(meet - PositionAfter(s, n, u, M, e, mu, interval));
+            if (k == 5 || miss.sqrMagnitude < 0.0004f) break;
+            change += miss / interval;
         }
-        Vector3 finalDv = target - Flat(s.velocity);
-        if (finalDv.sqrMagnitude > 1e-4f) n = finalDv.normalized;
-        if (n == Vector3.zero) n = Flat(transform.forward).normalized;
-        return SolveImmediate(s, n, target, M, e, mu);
+        return u;
+    }
+
+    Vector3 PositionAfter(BallPhysics.State s, Vector3 n, Vector3 u, float M, float e, float mu, float time)
+    {
+        ball.ResolveContact(ref s, n, u, 1f / M, e, mu, 0f);
+        const float h = 0.0025f;
+        for (float t = 0f; t < time; t += h) ball.Integrate(ref s, h);
+        return s.position;
     }
 
     /// <summary>Velocidad del pie para que el balón salga con 'target' justo después del contacto.</summary>
@@ -342,17 +561,32 @@ public class DribbleController : MonoBehaviour
     {
         if (mode == ContactMode.Planificado && !struck && now >= tContact)
         {
-            // Se recalcula con el estado real del balón en este instante
+            // Se recalcula con el estado real del balón y del jugador en este instante
+            struck = true;
             BallSurface fs = foot == Foot.Derecho ? rightFoot : leftFoot;
             BallPhysics.State s = ball.CurrentState;
+            bool reachable = Flat(s.position - transform.position).magnitude <= reach + 0.1f
+                             && s.position.y - ball.groundHeight - ball.radius <= maxBallHeight;
+            if (!reachable) { missed = true; EndTouch(); return; }   // no llegó: el balón sigue su camino
+            missed = false;
+
+            Vector3 meet = MeetingPoint(0f, cushion, foot, out float interval);
             float e = cushion ? cushionRestitution : fs.restitution;
             float M = Mathf.Max(0.1f, fs.effectiveMass);
-            Vector3 u = SolveTouch(s, desiredVelocity, M, e, fs.friction, out Vector3 n);
+            Vector3 u = SolveTouch(s, meet, interval, M, e, fs.friction, out Vector3 n);
+
+            report.planned = RollingVelocityAfter(s, n, u, M, e, fs.friction);
+
+            // Error humano en el gesto del pie, nunca en el balón
+            Quaternion error = Quaternion.AngleAxis(Gauss() * Mathf.Lerp(jogError, sprintError, SprintAmount), Vector3.up);
+            n = error * n;
+            u = error * u;
 
             Vector3 J = ball.Strike(n, u, M, e, fs.friction);
-            struck = true;
             report.contacted = J != Vector3.zero;
-            if (report.contacted) demo.RegisterTouch(report.description, s.position - n * ball.radius, J, u);
+            owned |= report.contacted;
+            if (report.contacted) changedSince = -1f;
+            if (report.contacted) TouchApplied?.Invoke(report.description, s.position - n * ball.radius, J, u);
         }
         if (now >= tEnd) EndTouch();
     }
@@ -382,7 +616,7 @@ public class DribbleController : MonoBehaviour
         if (!touching || mode != ContactMode.FisicoPuro) return;
         bool mine = foot == Foot.Derecho ? (c == rightFootCol || c == rightShinCol || c == rightInstepCol)
                                          : (c == leftFootCol || c == leftShinCol || c == leftInstepCol);
-        if (mine) { report.contacted = true; struck = true; }
+        if (mine) { report.contacted = true; struck = true; owned = true; }
     }
 
     void SetLegColliders(Foot f, bool enabled)
@@ -408,18 +642,88 @@ public class DribbleController : MonoBehaviour
 
     void OnAnimatorIK(int layerIndex)
     {
-        if (!touching || suspended) return;
-        AvatarIKGoal goal = foot == Foot.Derecho ? AvatarIKGoal.RightFoot : AvatarIKGoal.LeftFoot;
+        if (layerIndex != 0) return;
+        if (suspended) { rightGoal = leftGoal = default; return; }   // el tiro mueve los pies
+        if (mode == ContactMode.FisicoPuro) { PhysicalSwingIK(); return; }
 
-        // En modo físico se adelanta un paso: los colliders del cuerpo se leen con un paso de retraso
-        float t = Time.fixedTime + (mode == ContactMode.FisicoPuro ? Time.fixedDeltaTime : 0f);
+        float now = Time.fixedTime;
+        bool active = touching || trapping;
+        Vector3 position = Vector3.zero;
+        Quaternion rotation = Quaternion.identity;
+        float weight = 0f;
+        if (active)
+        {
+            if (trapping)
+            {
+                SolePose(ball.CurrentState.position, motor.Facing, out position, out rotation);
+                weight = Mathf.SmoothStep(0f, 1f, (now - trapStart) / 0.12f);
+            }
+            else
+            {
+                // El objetivo viaja con el cuerpo, así la corrección crece poco a poco sobre la zancada en vez de
+                // sustituirla: en el instante del contacto el pie está donde debe
+                position = ankleAtContact + motor.Velocity * (now - tContact);
+                rotation = footRotation;
+                if (now < tContact) weight = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(tStart, tContact, now));
+                else
+                {
+                    float k = Mathf.InverseLerp(tContact, tEnd, now);
+                    position += Vector3.ClampMagnitude(footVelocity - motor.Velocity, 1.5f) * (now - tContact);
+                    weight = 1f - Mathf.SmoothStep(0f, 1f, k);
+                }
+            }
+        }
+        MoveFoot(Foot.Derecho, active && foot == Foot.Derecho, position, rotation, weight);
+        MoveFoot(Foot.Izquierdo, active && foot == Foot.Izquierdo, position, rotation, weight);
+    }
+
+    /// <summary>Suela sobre el balón, con la punta algo levantada.</summary>
+    void SolePose(Vector3 ballPosition, Vector3 forward, out Vector3 ankle, out Quaternion rotation)
+    {
+        ankle = ballPosition + Vector3.up * (ball.radius + 0.08f) - forward * 0.05f;
+        rotation = Quaternion.LookRotation(forward, Vector3.up) * Quaternion.Euler(-12f, 0f, 0f);
+    }
+
+    void MoveFoot(Foot f, bool active, Vector3 position, Quaternion rotation, float weight)
+    {
+        AvatarIKGoal ik = f == Foot.Derecho ? AvatarIKGoal.RightFoot : AvatarIKGoal.LeftFoot;
+        ref FootGoal goal = ref (f == Foot.Derecho ? ref rightGoal : ref leftGoal);
+        Vector3 animated = animator.GetIKPosition(ik);
+        Quaternion inverse = Quaternion.Inverse(transform.rotation);
+        float dt = Time.fixedDeltaTime;
+
+        Vector3 wanted = Vector3.zero;
+        if (active)
+        {
+            wanted = inverse * (position - animated) * weight;
+            // Tope: si el pie de la animación está lejos, se acerca lo que puede en lugar de estirarse
+            if (!trapping) wanted = Vector3.ClampMagnitude(wanted, maxFootCorrection);
+            Quaternion local = inverse * rotation;
+            goal.rotation = goal.rotationWeight <= 0f ? local : Quaternion.Slerp(goal.rotation, local, 0.25f);
+        }
+        goal.offset = Vector3.MoveTowards(goal.offset, wanted, (active ? MaxCorrectionSpeed : ReleaseSpeed) * dt);
+        goal.rotationWeight = Mathf.MoveTowards(goal.rotationWeight, active ? weight * 0.7f : 0f, dt / 0.1f);
+        if (goal.rotationWeight <= 0f && goal.offset.sqrMagnitude < 1e-6f) return;
+
+        animator.SetIKPositionWeight(ik, 1f);
+        animator.SetIKPosition(ik, animated + transform.rotation * goal.offset);
+        if (goal.rotationWeight <= 0f) return;
+        animator.SetIKRotationWeight(ik, goal.rotationWeight);
+        animator.SetIKRotation(ik, transform.rotation * goal.rotation);
+    }
+
+    /// <summary>Modo físico puro: el pie describe el golpe completo, porque el impulso lo genera su collider.</summary>
+    void PhysicalSwingIK()
+    {
+        if (!touching) return;
+        AvatarIKGoal goal = foot == Foot.Derecho ? AvatarIKGoal.RightFoot : AvatarIKGoal.LeftFoot;
+        float t = Time.fixedTime + Time.fixedDeltaTime;   // los colliders del cuerpo se leen con un paso de retraso
         Vector3 pos;
         float w;
         if (t < tSwing)
         {
-            float k = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(tStart, tSwing, t));   // preparación
-            pos = Vector3.Lerp(transform.TransformPoint(startLocal), swingStart, k);
-            w = k;
+            w = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(tStart, tSwing, t));               // preparación
+            pos = Vector3.Lerp(transform.TransformPoint(startLocal), swingStart, w);
         }
         else if (t < tContact)
         {
@@ -428,11 +732,10 @@ public class DribbleController : MonoBehaviour
         }
         else
         {
-            float k = Mathf.InverseLerp(tContact, tEnd, t);                                // acompañamiento
+            float k = Mathf.InverseLerp(tContact, tEnd, t);                                   // acompañamiento
             pos = ankleAtContact + footVelocity * (t - tContact) * (1f - 0.5f * k) + Vector3.up * 0.08f * k;
             w = 1f - Mathf.SmoothStep(0f, 1f, k);
         }
-
         animator.SetIKPositionWeight(goal, w);
         animator.SetIKRotationWeight(goal, w);
         animator.SetIKPosition(goal, pos);
@@ -485,6 +788,12 @@ public class DribbleController : MonoBehaviour
             case FootSurface.Exterior: return new Vector3(0.045f * side, -0.035f, 0.05f);
             default: return new Vector3(0f, 0.02f, 0.08f);
         }
+    }
+
+    static float Gauss()
+    {
+        float u1 = Mathf.Max(1e-6f, 1f - Random.value), u2 = Random.value;
+        return Mathf.Sqrt(-2f * Mathf.Log(u1)) * Mathf.Sin(2f * Mathf.PI * u2);
     }
 
     public static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);

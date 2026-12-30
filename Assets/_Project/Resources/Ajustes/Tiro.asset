@@ -1,0 +1,99 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: c48b6389a8dd32b4cbc7cb291ab66eed, type: 3}
+  m_Name: Tiro
+  m_EditorClassIdentifier: Futbol.Runtime::ShotConfig
+  types:
+  - name: Potente
+    surface: 2
+    minFootSpeed: 14
+    maxFootSpeed: 27
+    elevation: 11
+    launchSide: 0
+    brushYaw: 0
+    brushPitch: 0
+    sweetSpot: 0.07
+    torsoPitch: -6
+    hipYaw: 0
+    torsoRoll: 6
+  - name: Colocado
+    surface: 0
+    minFootSpeed: 9
+    maxFootSpeed: 19
+    elevation: 10
+    launchSide: 0
+    brushYaw: 0
+    brushPitch: 0
+    sweetSpot: 0.05
+    torsoPitch: 0
+    hipYaw: 35
+    torsoRoll: 8
+  - name: Comba
+    surface: 0
+    minFootSpeed: 11
+    maxFootSpeed: 22
+    elevation: 15
+    launchSide: -2
+    brushYaw: 25
+    brushPitch: 0
+    sweetSpot: 0.05
+    torsoPitch: 5
+    hipYaw: 40
+    torsoRoll: 12
+  - name: Exterior
+    surface: 1
+    minFootSpeed: 11
+    maxFootSpeed: 22
+    elevation: 13
+    launchSide: 2
+    brushYaw: -25
+    brushPitch: 0
+    sweetSpot: 0.06
+    torsoPitch: 0
+    hipYaw: -20
+    torsoRoll: 4
+  - name: Picado
+    surface: 2
+    minFootSpeed: 7
+    maxFootSpeed: 15
+    elevation: 38
+    launchSide: 0
+    brushYaw: 0
+    brushPitch: -22
+    sweetSpot: 0.09
+    torsoPitch: 15
+    hipYaw: 0
+    torsoRoll: 6
+  chargeTime: 1
+  strikeNear: 0.15
+  strikeFar: 0.75
+  strikeInner: -0.15
+  strikeOuter: 0.45
+  minLeadTime: 0.2
+  maxLeadTime: 1.2
+  bodyBack: 0.35
+  bodySide: 0.12
+  adjustPosture: 1
+  reachFraction: 0.94
+  maxLowering: 0.25
+  maxBodyShift: 0.15
+  swingLength: 0.5
+  straightLength: 0.22
+  followThroughTime: 0.25
+  plantSide: 0.28
+  plantBack: 0.05
+  humanError: 1
+  angleError: 0.8
+  speedError: 0.03
+  timingError: 0.006
+  weakFootFactor: 1.7
+  shotSubsteps: 24

@@ -6,7 +6,7 @@ using UnityEngine;
 /// <summary>
 /// Fútbol > 4. Configurar jugador animado
 /// Prepara un personaje Humanoid (p. ej. de Mixamo) para interactuar físicamente con el balón:
-///  - configura los clips (bucle, raíz fija) y crea un Animator Controller con un blend tree parado/trote/carrera;
+///  - configura los clips (bucle, raíz fija) y crea su Animator Controller (parado, locomoción y frenada);
 ///  - ajusta el Animator (sin root motion, Update Mode = Fixed);
 ///  - crea colliders de contacto con BallSurface en pies, espinillas, muslos, cadera, pecho y cabeza;
 ///  - si la escena tiene una DribbleDemo, le asigna el personaje.
@@ -64,7 +64,7 @@ public class PlayerSetupWindow : EditorWindow
         jog = PrepareClip(jog);
         run = PrepareClip(run);
 
-        character.runtimeAnimatorController = CreateController(idle, jog, run);
+        character.runtimeAnimatorController = PlayerAnimatorSetup.BuildController(idle, jog, run);
         character.applyRootMotion = false;                          // el movimiento lo pone el código (clips "In Place")
         character.updateMode = AnimatorUpdateMode.Fixed;            // huesos al ritmo de la física
         character.cullingMode = AnimatorCullingMode.AlwaysAnimate;  // que los pies sigan tocando aunque no se vean
@@ -77,6 +77,7 @@ public class PlayerSetupWindow : EditorWindow
         {
             demo.character = character;
             demo.autoDribble = false;   // solo contactos reales del cuerpo
+            PlayerAnimatorSetup.AddComponents(character, demo.ball);
             Vector3 p = demo.transform.position;
             character.transform.position = new Vector3(p.x, demo.ball != null ? demo.ball.groundHeight : 0f, p.z);
             EditorUtility.SetDirty(demo);
@@ -120,32 +121,6 @@ public class PlayerSetupWindow : EditorWindow
         foreach (Object o in AssetDatabase.LoadAllAssetsAtPath(path))
             if (o is AnimationClip ac && !ac.name.StartsWith("__preview__")) return ac;
         return clip;
-    }
-
-    static AnimatorController CreateController(AnimationClip idle, AnimationClip jog, AnimationClip run)
-    {
-        const string dir = "Assets/_Project/Animations";
-        if (!AssetDatabase.IsValidFolder(dir)) AssetDatabase.CreateFolder("Assets/_Project", "Animations");
-        string path = AssetDatabase.GenerateUniqueAssetPath(dir + "/JugadorLocomocion.controller");
-
-        AnimatorController controller = AnimatorController.CreateAnimatorControllerAtPath(path);
-        controller.AddParameter(DribbleDemo.GaitParameter, AnimatorControllerParameterType.Float);
-
-        controller.CreateBlendTreeInController("Locomocion", out BlendTree tree, 0);
-        tree.blendType = BlendTreeType.Simple1D;
-        tree.blendParameter = DribbleDemo.GaitParameter;
-        tree.useAutomaticThresholds = false;
-        tree.AddChild(idle, 0f);   // Gait 0 = parado
-        tree.AddChild(jog, 1f);    // Gait 1 = trote
-        tree.AddChild(run, 2f);    // Gait 2 = carrera
-
-        // IK Pass: necesario para que el DribbleController pueda mover los pies hacia el balón
-        AnimatorControllerLayer[] layers = controller.layers;
-        layers[0].iKPass = true;
-        controller.layers = layers;
-
-        AssetDatabase.SaveAssets();
-        return controller;
     }
 
     // ───────────────────────────── Colliders de contacto ─────────────────────────────

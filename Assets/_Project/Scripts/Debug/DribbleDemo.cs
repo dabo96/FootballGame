@@ -15,8 +15,6 @@ using UnityEngine.Rendering;
 /// </summary>
 public class DribbleDemo : MonoBehaviour
 {
-    public const string GaitParameter = "Gait";
-
     public enum BallMotion { Detenido, Deslizando, Rodando, EnElAire }
 
     [System.Serializable]
@@ -37,13 +35,8 @@ public class DribbleDemo : MonoBehaviour
     public Animator character;
 
     [Header("Jugador")]
-    [Tooltip("Ajustes de movimiento. Vacío = Resources/Ajustes/Movimiento")]
-    public PlayerMovementConfig movement;
-    public PlayerMovementConfig Movement => movement != null ? movement : movement = TuningAsset.Load<PlayerMovementConfig>(PlayerMovementConfig.AssetName);
-    float jogSpeed { get => Movement.jogSpeed; set => Movement.jogSpeed = value; }
-    float sprintSpeed { get => Movement.sprintSpeed; set => Movement.sprintSpeed = value; }
-    float turnSpeed => Movement.turnSpeed;
-    public float acceleration => Movement.acceleration;
+    float jogSpeed { get => motor.Config.jogSpeed; set => motor.Config.jogSpeed = value; }
+    float sprintSpeed { get => motor.Config.sprintSpeed; set => motor.Config.sprintSpeed = value; }
     public float bodyRadius = 0.25f;
     [Tooltip("Distancia horizontal máxima del jugador al balón para los toques asistidos")]
     public float reach = 0.8f;
@@ -80,40 +73,26 @@ public class DribbleDemo : MonoBehaviour
     static readonly Color SlideColor = new Color(1f, 0.45f, 0.15f);
     static readonly Color RollColor = new Color(0.25f, 1f, 0.35f);
     static readonly Color AirColor = new Color(0.3f, 0.75f, 1f);
-    static readonly int GaitHash = Animator.StringToHash(GaitParameter);
 
     // Jugador
     Transform player, footVisual;
-    Vector3 playerVelocity, facing = Vector3.forward;
+    PlayerMotor motor;
+    Vector3 playerVelocity => motor.Velocity;
+    Vector3 facing => motor.Facing;
     readonly Vector3 footRest = new Vector3(0.15f, 0.05f, 0.1f);
     Vector3 footContact;
     float footAnim = 1f, lastTouch = -10f;
+    BallCamera cam;
     bool HasCharacter => character != null;
     DribbleController dribble;
     static readonly string[] ModeNames = { "Planificado", "Físico puro" };
     static readonly string[] PreferredFootNames = { "Conduce con la derecha", "Con la izquierda" };
 
-    /// <summary>Velocidad actual del jugador (m/s, mundo).</summary>
-    public Vector3 PlayerVelocity => playerVelocity;
-    /// <summary>Dirección pedida por el jugador (unitaria) o cero si no hay entrada.</summary>
-    public Vector3 InputDirection { get; private set; }
-    /// <summary>Velocidad objetivo del jugador según la entrada (0 si no hay entrada).</summary>
-    public float TargetSpeed { get; private set; }
-
-    /// <summary>
-    /// Control externo del desplazamiento (lo usa el ShotController): mientras está activo, el jugador va a
-    /// OverrideVelocity y mira hacia OverrideFacing en lugar de seguir el teclado.
-    /// </summary>
-    [System.NonSerialized] public bool movementOverride;
-    [System.NonSerialized] public Vector3 overrideVelocity, overrideFacing;
-    public Vector3 Facing => facing;
-    public float SprintSpeed => sprintSpeed;
     /// <summary>Entrada del jugador (teclado y mando); la comparten la demo y el tiro.</summary>
     public MatchInput Controls { get; private set; }
 
     // Entrada
-    Vector2 moveInput;
-    bool sprint, wantLong, wantPass, wantStop, slowMotion;
+    bool wantLong, wantPass, wantStop, slowMotion;
 
     // Traza
     class Segment { public LineRenderer line; public readonly List<Vector3> points = new List<Vector3>(); public BallMotion motion; }
@@ -150,6 +129,33 @@ public class DribbleDemo : MonoBehaviour
     {
         Controls = GetComponent<MatchInput>();
         if (Controls == null) Controls = gameObject.AddComponent<MatchInput>();
+
+        // En Awake: los controladores se suscriben al balón en su Start y ya deben tener las referencias
+        if (HasCharacter) player = character.transform;
+        else BuildCapsulePlayer();
+        motor = Ensure<PlayerMotor>(player.gameObject);
+        Ensure<FixedStepInterpolator>(player.gameObject);
+
+        if (HasCharacter && intentionalControl)
+        {
+            dribble = Ensure<DribbleController>(character.gameObject);
+            dribble.ball = ball;
+            dribble.motor = motor;
+            dribble.TouchApplied += RegisterTouch;
+            autoDribble = false;
+
+            var shot = Ensure<ShotController>(character.gameObject);
+            shot.ball = ball;
+            shot.motor = motor;
+            shot.dribble = dribble;
+            shot.controls = Controls;
+        }
+    }
+
+    static T Ensure<T>(GameObject go) where T : Component
+    {
+        T existing = go.GetComponent<T>();
+        return existing != null ? existing : go.AddComponent<T>();
     }
 
     void Start()
@@ -159,36 +165,12 @@ public class DribbleDemo : MonoBehaviour
         lineMaterial = new Material(shader);
         playerMask = LayerMask.GetMask("Player");
 
-        if (HasCharacter)
-        {
-            player = character.transform;
-            character.applyRootMotion = false;
-            facing = Vector3.ProjectOnPlane(player.forward, Vector3.up).normalized;
-            if (facing.sqrMagnitude < 0.5f) facing = Vector3.forward;
-        }
-        else BuildCapsulePlayer();
-        if (player.GetComponent<FixedStepInterpolator>() == null) player.gameObject.AddComponent<FixedStepInterpolator>();
-
-        if (HasCharacter && intentionalControl)
-        {
-            dribble = character.GetComponent<DribbleController>();
-            if (dribble == null) dribble = character.gameObject.AddComponent<DribbleController>();
-            dribble.ball = ball;
-            dribble.demo = this;
-            autoDribble = false;
-
-            var shot = character.GetComponent<ShotController>();
-            if (shot == null) shot = character.gameObject.AddComponent<ShotController>();
-            shot.ball = ball;
-            shot.demo = this;
-            shot.dribble = dribble;
-        }
-
-        var cam = Camera.main != null ? Camera.main.GetComponent<BallCamera>() : null;
+        cam = Camera.main != null ? Camera.main.GetComponent<BallCamera>() : null;
         if (cam != null)
         {
             cam.target = player;
             if (HasCharacter) cam.offset = new Vector3(0f, 3.5f, -6f);
+            cam.SetView(BallCamera.View.Lateral);
         }
 
         conditionNames = new string[conditions.Length];
@@ -202,6 +184,7 @@ public class DribbleDemo : MonoBehaviour
     void OnDestroy()
     {
         if (ball != null) ball.Touched -= OnBallTouched;
+        if (dribble != null) dribble.TouchApplied -= RegisterTouch;
         Time.timeScale = 1f;
     }
 
@@ -254,62 +237,21 @@ public class DribbleDemo : MonoBehaviour
         UpdateTrail(s);
     }
 
-    // El jugador se mueve en el paso de física para que la velocidad de sus huesos sea coherente con el balón
-    void FixedUpdate()
-    {
-        if (player == null) return;
-        float dt = Time.fixedDeltaTime;
-        MovePlayer(dt);
-        if (HasCharacter) character.SetFloat(GaitHash, Gait(playerVelocity.magnitude), 0.1f, dt);
-    }
-
-    float Gait(float speed) =>
-        speed <= jogSpeed ? speed / Mathf.Max(0.01f, jogSpeed)
-                          : 1f + Mathf.Clamp01((speed - jogSpeed) / Mathf.Max(0.01f, sprintSpeed - jogSpeed));
-
     void ReadInput()
     {
-        moveInput = Controls.Move;
-        sprint = Controls.Sprint;
+        // Los controles son relativos a la pantalla: derecha es siempre la derecha de la cámara
+        Vector2 stick = Controls.Move;
+        motor.SetInput(cam != null ? cam.InputRight * stick.x + cam.InputForward * stick.y : new Vector3(stick.x, 0f, stick.y), Controls.Sprint);
         wantLong = Controls.LongTouchPressed;
         wantPass = Controls.PassPressed;
         wantStop = Controls.StopPressed;
         if (Controls.SlowMotionPressed) slowMotion = !slowMotion;
+        if (Controls.CameraPressed && cam != null)
+            cam.SetView(cam.view == BallCamera.View.Lateral ? BallCamera.View.Detras : BallCamera.View.Lateral);
         if (Controls.ToggleControlPressed && dribble != null) dribble.controlEnabled = !dribble.controlEnabled;
         if (Controls.ToggleAssistPressed) autoDribble = !autoDribble;
         if (Controls.ResetPressed) ResetBall();
         if (Controls.ClearPressed) ClearAll();
-    }
-
-    void MovePlayer(float dt)
-    {
-        Vector3 wish = new Vector3(moveInput.x, 0f, moveInput.y);
-        if (wish.sqrMagnitude > 1f) wish.Normalize();
-        float target = sprint ? sprintSpeed : jogSpeed;
-        bool hasInput = wish.sqrMagnitude > 0.01f;
-        InputDirection = hasInput ? wish.normalized : Vector3.zero;
-        TargetSpeed = hasInput ? target * wish.magnitude : 0f;   // con el stick a medias se corre y se empuja el balón más despacio
-        if (movementOverride)
-        {
-            // El tiro decide dónde colocarse: se frena y se acomoda junto al balón (con un límite de aceleración realista)
-            playerVelocity = Vector3.MoveTowards(playerVelocity, overrideVelocity, acceleration * 1.5f * dt);
-            if (overrideFacing.sqrMagnitude > 0.01f)
-            {
-                facing = Vector3.RotateTowards(facing, overrideFacing.normalized, turnSpeed * Mathf.Deg2Rad * dt, 0f);
-                player.rotation = Quaternion.LookRotation(facing, Vector3.up);
-            }
-            player.position += playerVelocity * dt;
-            return;
-        }
-
-        playerVelocity = Vector3.MoveTowards(playerVelocity, wish * target, acceleration * dt);
-        player.position += playerVelocity * dt;
-
-        if (wish.sqrMagnitude > 0.01f)
-        {
-            facing = Vector3.RotateTowards(facing, wish.normalized, turnSpeed * Mathf.Deg2Rad * dt, 0f);
-            player.rotation = Quaternion.LookRotation(facing, Vector3.up);
-        }
     }
 
     // ───────────────────────────── Toques asistidos ─────────────────────────────
@@ -601,7 +543,7 @@ public class DribbleDemo : MonoBehaviour
 
     void OnGUI()
     {
-        if (ball == null || conditionNames == null) return;
+        if (ball == null || conditionNames == null || motor == null) return;
         BallPhysics.State s = ball.CurrentState;
 
         GUILayout.BeginArea(new Rect(10, 10, 340, Screen.height - 20), GUI.skin.box);
@@ -633,8 +575,9 @@ public class DribbleDemo : MonoBehaviour
             if (dribble.mode == DribbleController.ContactMode.Planificado)
                 dribble.avoidAccidentalContacts = GUILayout.Toggle(dribble.avoidAccidentalContacts, " Evitar choques accidentales al conducir");
             GUILayout.Label(dribble.InPossession ? "Balón en posesión" : "Balón suelto");
-            GUILayout.Label($"Fuerza de conducción: {dribble.touchFactor:F2} × velocidad del jugador");
-            dribble.touchFactor = GUILayout.HorizontalSlider(dribble.touchFactor, 1.05f, 2f);
+            GUILayout.Label($"Distancia del balón: trote {dribble.Config.jogDistance:F2} m · carrera {dribble.Config.sprintDistance:F2} m");
+            dribble.Config.jogDistance = GUILayout.HorizontalSlider(dribble.Config.jogDistance, 0.35f, 0.75f);
+            dribble.Config.sprintDistance = GUILayout.HorizontalSlider(dribble.Config.sprintDistance, 0.35f, 0.75f);
             if (GUI.changed) dribble.Config.MarkDirty();
 
             DribbleController.TouchReport rep = dribble.LastReport;
@@ -668,8 +611,7 @@ public class DribbleDemo : MonoBehaviour
             jogSpeed = GUILayout.HorizontalSlider(jogSpeed, 1.5f, 7f);
             GUILayout.Label($"Velocidad de carrera: {sprintSpeed:F1} m/s");
             sprintSpeed = GUILayout.HorizontalSlider(sprintSpeed, Mathf.Max(jogSpeed + 0.5f, 3f), 10f);
-            if (GUI.changed) Movement.MarkDirty();
-            GUILayout.Label("Ajústalas hasta que los pies no patinen sobre el césped.");
+            if (GUI.changed) motor.Config.MarkDirty();
         }
 
         GUILayout.Space(6);
@@ -692,7 +634,7 @@ public class DribbleDemo : MonoBehaviour
         LegendRow(SlideColor, "deslizando");
         LegendRow(RollColor, "rodando");
         LegendRow(AirColor, "en el aire");
-        GUILayout.Label("WASD mover · Shift sprint · M cámara lenta · I control\nEspacio (mantener) tirar · 1–5 tipo de golpe\nJ toque largo · K pase raso · L parar (pie virtual)\n" +
+        GUILayout.Label("WASD mover · Shift sprint · M cámara lenta · V cambiar cámara · I control\nEspacio (mantener) tirar · 1–5 tipo de golpe\nJ toque largo · K pase raso · L parar (pie virtual)\n" +
                         "Mando: stick mover · RB/R1 sprint · X/□ tirar · cruceta ←→ tipo de golpe\n" +
                         "A/✕ pase raso · Y/△ toque largo · B/○ parar · Start reiniciar");
 

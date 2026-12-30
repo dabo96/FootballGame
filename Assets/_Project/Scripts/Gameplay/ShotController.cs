@@ -47,7 +47,9 @@ public class ShotController : MonoBehaviour
     }
 
     public BallPhysics ball;
-    public DribbleDemo demo;
+    public PlayerMotor motor;
+    /// <summary>Entrada humana. Sin ella, el jugador no tira por teclado ni mando.</summary>
+    [NonSerialized] public MatchInput controls;
     public DribbleController dribble;
 
     [Tooltip("Ajustes de tiro. Vacío = Resources/Ajustes/Tiro")]
@@ -172,7 +174,7 @@ public class ShotController : MonoBehaviour
     void OnDestroy()
     {
         if (ball != null) { ball.Touched -= OnBallTouched; ball.substeps = Mathf.Max(1, normalSubsteps); }
-        if (demo != null) demo.movementOverride = false;
+        if (motor != null) motor.movementOverride = false;
         if (dribble != null) { dribble.suspended = false; dribble.holdTouches = false; }
     }
 
@@ -184,7 +186,7 @@ public class ShotController : MonoBehaviour
 
     void ReadInput()
     {
-        MatchInput input = demo != null ? demo.Controls : null;
+        MatchInput input = controls;
         if (input == null) return;
         bool down = input.ShootPressed, up = input.ShootReleased;
         if (input.ShotTypeKey >= 0 && input.ShotTypeKey < types.Length) typeIndex = input.ShotTypeKey;
@@ -199,7 +201,7 @@ public class ShotController : MonoBehaviour
 
     void FixedUpdate()
     {
-        if (ball == null || demo == null) return;
+        if (ball == null || motor == null) return;
         float now = Time.fixedTime;
 
         if (releaseRequested && phase == Phase.Charging)
@@ -233,22 +235,22 @@ public class ShotController : MonoBehaviour
     /// <summary>El jugador frena y se acomoda junto al balón; tras el contacto, se detiene.</summary>
     void UpdateBodyPlacement(float now)
     {
-        demo.movementOverride = true;
-        demo.overrideFacing = aim;
+        motor.movementOverride = true;
+        motor.overrideFacing = aim;
         if (now < tContact)
         {
             Vector3 toTarget = Flat(bodyTarget - transform.position);
             float remaining = Mathf.Max(tContact - now, 0.05f);
-            demo.overrideVelocity = Vector3.ClampMagnitude(toTarget / remaining, demo.SprintSpeed);
+            motor.overrideVelocity = Vector3.ClampMagnitude(toTarget / remaining, motor.SprintSpeed);
         }
-        else demo.overrideVelocity = Vector3.zero;
+        else motor.overrideVelocity = Vector3.zero;
     }
 
     void EndGesture()
     {
         phase = Phase.Idle;
         ball.substeps = normalSubsteps;
-        demo.movementOverride = false;
+        motor.movementOverride = false;
         if (dribble != null) { dribble.suspended = false; dribble.holdTouches = false; }
     }
 
@@ -266,15 +268,15 @@ public class ShotController : MonoBehaviour
     {
         shotType = types[Mathf.Clamp(typeIndex, 0, types.Length - 1)];
         Vector3 fwd = Flat(transform.forward).normalized;
-        aim = demo.InputDirection.sqrMagnitude > 0.01f ? demo.InputDirection : fwd;
+        aim = motor.InputDirection.sqrMagnitude > 0.01f ? motor.InputDirection : fwd;
         aimRight = Vector3.Cross(Vector3.up, aim);
 
         // Instante de contacto: el primero en que el cuerpo puede llegar a su posición de tiro junto al balón
         // (con su velocidad actual y su aceleración máxima). Si nunca puede, se intenta en el mejor momento
         // posible igualmente, y el resultado será el que sea.
         BallPhysics.State s = ball.CurrentState, best = s;
-        Vector3 playerPos = transform.position, playerVel = Flat(demo.PlayerVelocity);
-        float accel = demo.acceleration * 1.5f;
+        Vector3 playerPos = transform.position, playerVel = Flat(motor.Velocity);
+        float accel = motor.Acceleration * 1.5f;
         float h = Time.fixedDeltaTime / normalSubsteps, t = 0f, next = minLeadTime, bestT = minLeadTime, bestScore = float.MaxValue;
         Vector3 right0 = Vector3.Cross(Vector3.up, fwd);
         DribbleController.Foot bestFoot = preferredFoot;
@@ -330,7 +332,7 @@ public class ShotController : MonoBehaviour
         if (humanError)
         {
             float discomfort = Mathf.Clamp01((Vector3.Angle(fwd, aim) - 30f) / 90f)
-                             + Mathf.Clamp01((Flat(atContact.velocity - demo.PlayerVelocity).magnitude - 2f) / 6f);
+                             + Mathf.Clamp01((Flat(atContact.velocity - motor.Velocity).magnitude - 2f) / 6f);
             float k = (1f + 1.5f * power * power) * (kickFoot != preferredFoot ? weakFootFactor : 1f) * (1f + discomfort);
             float e1 = Gauss() * angleError * k, e2 = Gauss() * angleError * k, e3 = Gauss() * angleError * k;
             n = Quaternion.AngleAxis(e1, Vector3.up) * Quaternion.AngleAxis(e2, nSide) * n;
@@ -502,7 +504,7 @@ public class ShotController : MonoBehaviour
     void OnAnimatorIK(int layerIndex)
     {
         // Mientras no se tira (y el jugador va despacio) se mide dónde está cada cadera respecto al centro del cuerpo
-        if (phase != Phase.Executing && demo != null && demo.PlayerVelocity.magnitude < 0.5f)
+        if (phase != Phase.Executing && motor != null && motor.Velocity.magnitude < 0.5f)
         {
             Quaternion inv = Quaternion.Inverse(animator.bodyRotation);
             if (rightHip != null) rightHipLocal = Vector3.Lerp(rightHipLocal, inv * (rightHip.position - animator.bodyPosition), 0.1f);

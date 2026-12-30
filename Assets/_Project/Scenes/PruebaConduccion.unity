@@ -6272,7 +6272,7 @@ PrefabInstance:
     - target: {fileID: 5866666021909216657, guid: acb43daa837beb94b8edcddea1317cfe, type: 3}
       propertyPath: m_Controller
       value: 
-      objectReference: {fileID: 9100000, guid: f37e40ea50a56a044b6cab206a0c2cf0, type: 2}
+      objectReference: {fileID: 9100000, guid: adac83d144e6d7c488bcb8debb3871f5, type: 2}
     - target: {fileID: 5866666021909216657, guid: acb43daa837beb94b8edcddea1317cfe, type: 3}
       propertyPath: m_UpdateMode
       value: 1
@@ -6315,7 +6315,19 @@ PrefabInstance:
     - targetCorrespondingSourceObject: {fileID: -3321919801592875672, guid: acb43daa837beb94b8edcddea1317cfe, type: 3}
       insertIndex: -1
       addedObject: {fileID: 711743916}
-    m_AddedComponents: []
+    m_AddedComponents:
+    - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: acb43daa837beb94b8edcddea1317cfe, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 1783783015}
+    - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: acb43daa837beb94b8edcddea1317cfe, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 1783783014}
+    - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: acb43daa837beb94b8edcddea1317cfe, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 1783783013}
+    - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: acb43daa837beb94b8edcddea1317cfe, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 1783783012}
   m_SourcePrefab: {fileID: 100100000, guid: acb43daa837beb94b8edcddea1317cfe, type: 3}
 --- !u!95 &686261751 stripped
 Animator:
@@ -8823,10 +8835,6 @@ MonoBehaviour:
   m_EditorClassIdentifier: Futbol.Runtime::DribbleDemo
   ball: {fileID: 559368159}
   character: {fileID: 686261751}
-  jogSpeed: 5
-  sprintSpeed: 8
-  acceleration: 12
-  turnSpeed: 720
   bodyRadius: 0.25
   reach: 0.8
   intentionalControl: 1
@@ -11236,7 +11244,10 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Futbol.Runtime::BallCamera
   target: {fileID: 559368162}
+  view: 0
   offset: {x: 0, y: 7, z: -9}
+  sideDistance: 14
+  sideHeight: 7
   smoothTime: 0.25
 --- !u!81 &1297785026
 AudioListener:
@@ -14990,6 +15001,71 @@ MeshFilter:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 1778373830}
   m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}
+--- !u!1 &1783783010 stripped
+GameObject:
+  m_CorrespondingSourceObject: {fileID: 919132149155446097, guid: acb43daa837beb94b8edcddea1317cfe, type: 3}
+  m_PrefabInstance: {fileID: 686261750}
+  m_PrefabAsset: {fileID: 0}
+--- !u!114 &1783783012
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1783783010}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 17b147d44948a6447a027db58a584f91, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Futbol.Runtime::FixedStepInterpolator
+  snapDistance: 1
+--- !u!114 &1783783013
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1783783010}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8e8d5a47bb8e87f408b44dda75933f0e, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Futbol.Runtime::ShotController
+  ball: {fileID: 559368159}
+  motor: {fileID: 1783783015}
+  dribble: {fileID: 1783783014}
+  config: {fileID: 11400000, guid: c564ec9b3a30db246b0881f880ed5577, type: 2}
+  typeIndex: 0
+  preferredFoot: 0
+--- !u!114 &1783783014
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1783783010}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: a972396d31691c347991748e0cc23024, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Futbol.Runtime::DribbleController
+  ball: {fileID: 559368159}
+  motor: {fileID: 1783783015}
+  controlEnabled: 1
+  config: {fileID: 11400000, guid: 146c232e9fb010c4fa8d99a00e3cb2e0, type: 2}
+--- !u!114 &1783783015
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1783783010}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7576d6f1d6a191447a3dd23d47df7ddf, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Futbol.Runtime::PlayerMotor
+  config: {fileID: 11400000, guid: 372344a4acb5f2e49b7521e3624dc6da, type: 2}
 --- !u!1 &1787565676
 GameObject:
   m_ObjectHideFlags: 0
