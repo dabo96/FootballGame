@@ -6,7 +6,8 @@ using UnityEngine;
 /// Regla: el código decide el GESTO (lo que el jugador intenta), nunca el resultado. El balón solo reacciona al
 /// collider del botín según dónde lo golpeó, a qué velocidad y con qué ángulo.
 ///
-///  1. Intención: dirección (WASD al soltar), potencia (mantener Espacio) y tipo de golpe (1–5, cruceta o el menú).
+///  1. Intención: dirección, potencia (mantener Espacio) y tipo de golpe (1–5, cruceta o el menú). Desde que se pulsa, la
+///     dirección solo apunta: el jugador sigue su carrera. Con el arco delante, elige el palo y la potencia la altura.
 ///  2. Gesto: el tipo define cómo se intenta golpear (superficie del pie, inclinación del contacto, barrido).
 ///     Se elige el pie, se planifica el instante de contacto con la predicción del balón y se coloca el pie de apoyo.
 ///  3. Error humano: pequeñas desviaciones en el gesto (dirección del pie, punto de contacto, velocidad, timing)
@@ -89,6 +90,8 @@ public class ShotController : MonoBehaviour
     // Medidas reglamentarias (iguales a la escena generada)
     const float GoalLineZ = 52.5f, GoalHalfWidth = 3.66f, GoalHeight = 2.44f;
 
+    const float MaxMishit = 0.02f;   // cuánto puede fallar el punto de contacto (m) por llegar antes o después
+
     enum Phase { Idle, Charging, Executing }
     Phase phase = Phase.Idle;
 
@@ -102,7 +105,9 @@ public class ShotController : MonoBehaviour
     BoxCollider rightInstepBox, leftInstepBox;
     float chargeStart, power;
     bool releaseRequested;
-    float pressedAt = -1f, releasedAt = -1f;
+    float pressedAt = -1f, releasedAt = -1f, planBefore;
+    bool clipPlayed;
+    Vector3 bodyFacing, runVelocity;
     int normalSubsteps;
 
     // Plan del tiro
@@ -118,6 +123,8 @@ public class ShotController : MonoBehaviour
         public bool valid, contacted, launched, finished;
         public string type, foot, firstPart, outcome;
         public float power, appliedAngleError, appliedSpeedError, appliedTimingError;
+        public bool atGoal;
+        public Vector3 target;                      // punto del arco que buscaba
         public Vector2 idealOffset, actualOffset;   // punto de contacto sobre el balón visto desde atrás (m)
         public float speed, launchAngle, sideSpin, backSpin;
         public float contactTime;
@@ -145,6 +152,9 @@ public class ShotController : MonoBehaviour
         if (rightBoot == null || leftBoot == null || rightInstepBox == null || leftInstepBox == null)
             Debug.LogWarning("ShotController: faltan el botín en cápsula o la placa del empeine. Vuelve a ejecutar Fútbol > 4. Configurar jugador animado.", this);
 
+        RaiseInstep(rightInstep, rightInstepBox, rightBoot);
+        RaiseInstep(leftInstep, leftInstepBox, leftBoot);
+
         rightHip = animator.GetBoneTransform(HumanBodyBones.RightUpperLeg);
         leftHip = animator.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
         rightLeg = LegLength(HumanBodyBones.RightUpperLeg, HumanBodyBones.RightLowerLeg, HumanBodyBones.RightFoot, rightLeg);
@@ -153,6 +163,26 @@ public class ShotController : MonoBehaviour
         RefreshTypeNames();
         ballTexture = MakeCircleTexture(96);
         dotTexture = MakeDotTexture(14);
+    }
+
+    /// <summary>El balón tiene que llegar a los cordones antes que al resto del botín; si la placa queda hundida, golpea
+    /// la cápsula y sale mucho más alto de lo que se intenta. La saca lo justo.</summary>
+    static void RaiseInstep(Transform plate, BoxCollider box, CapsuleCollider boot)
+    {
+        const float ballRadius = 0.11f, margin = 0.006f;
+        if (plate == null || box == null || boot == null) return;
+        float s = boot.transform.lossyScale.x;
+        Transform foot = boot.transform;
+        Vector3 normal = plate.rotation * Vector3.up, top = plate.TransformPoint(box.center + Vector3.up * box.size.y * 0.5f);
+        Vector3 axis = foot.rotation * Vector3.forward, center = foot.position + foot.rotation * (boot.center * s);
+        for (int i = 0; i < 40; i++)
+        {
+            Vector3 toBall = top + normal * ballRadius - center;
+            toBall -= axis * Mathf.Clamp(Vector3.Dot(toBall, axis), -boot.height * s * 0.5f + boot.radius * s, boot.height * s * 0.5f - boot.radius * s);
+            if (toBall.magnitude >= ballRadius + boot.radius * s + margin) return;
+            plate.position += normal * 0.001f;
+            top += normal * 0.001f;
+        }
     }
 
     void RefreshTypeNames()
@@ -175,7 +205,7 @@ public class ShotController : MonoBehaviour
     void OnDestroy()
     {
         if (ball != null) { ball.Touched -= OnBallTouched; ball.substeps = Mathf.Max(1, normalSubsteps); }
-        if (motor != null) motor.movementOverride = false;
+        if (motor != null) { motor.movementOverride = false; motor.ReleaseCourse(this); }
         if (dribble != null) { dribble.suspended = false; dribble.holdTouches = false; }
     }
 
@@ -197,16 +227,35 @@ public class ShotController : MonoBehaviour
         if (input.ShotTypeStep != 0) typeIndex = (typeIndex + input.ShotTypeStep + types.Length) % types.Length;
         if (down && phase == Phase.Idle)
         {
-            phase = Phase.Charging; chargeStart = pressedAt; power = 0f; tracking = false;
+            Press();
+            chargeStart = pressedAt;
             pressedAt = -1f;
-            if (dribble != null) dribble.CancelKick();
-            if (dribble != null) { dribble.holdTouches = true; dribble.setupFoot = preferredFoot; }   // al cargar, se perfila
         }
-        if (up && phase == Phase.Charging)
-        {
-            if (!releaseRequested) power = Mathf.Clamp01((releasedAt - chargeStart) / chargeTime);
-            releaseRequested = true;
-        }
+        if (up && phase == Phase.Charging && !releaseRequested) Release((releasedAt - chargeStart) / chargeTime);
+    }
+
+    /// <summary>Empieza a cargar. Desde aquí la dirección apunta y la carrera se mantiene.</summary>
+    public void Press()
+    {
+        if (phase != Phase.Idle) return;
+        phase = Phase.Charging; chargeStart = Time.time; power = 0f; tracking = releaseRequested = false;
+        if (dribble == null) return;
+        dribble.CancelKick();
+        dribble.closeControl = true;
+        dribble.holdTouches = true;   // al cargar, se perfila
+        dribble.setupFoot = preferredFoot;
+        if (dribble.Owns) motor.HoldCourse(this, dribble.BallVelocity);
+        else if (dribble.ExpectsBall) motor.HoldStill(this);   // de primera
+    }
+
+    /// <summary>Tira en cuanto llegue al balón con esa potencia (0–1).</summary>
+    public void Release(float strength)
+    {
+        if (phase != Phase.Charging) return;
+        power = Mathf.Clamp01(strength);
+        releaseRequested = true;
+        planBefore = Time.fixedTime + Config.buffer;
+        if (dribble != null) { dribble.holdTouches = false; dribble.closeControl = true; }
     }
 
     void FixedUpdate()
@@ -216,12 +265,13 @@ public class ShotController : MonoBehaviour
 
         if (releaseRequested && phase == Phase.Charging)
         {
-            if (dribble != null) dribble.suspended = true;      // a partir de aquí el cuerpo es 100 % físico
-            if (dribble == null || !dribble.IsTouching)        // si estaba dando un toque, se espera a que termine
+            // Hasta que el pie pueda llegar de verdad, sigue conduciendo; si pierde la ocasión, lo olvida
+            if (PlanShot(now))
             {
                 releaseRequested = false;
-                PlanShot(now);
+                if (dribble != null) dribble.suspended = true;   // a partir de aquí el cuerpo es 100 % físico
             }
+            else if (now > planBefore) { releaseRequested = false; EndGesture(); }
         }
 
         if (phase == Phase.Executing)
@@ -229,7 +279,16 @@ public class ShotController : MonoBehaviour
             // Más subpasos alrededor del contacto: un botín a 25 m/s recorre ~1 cm por subpaso
             bool precise = now >= tSwing - 0.03f && now <= tContact + 0.12f;
             ball.substeps = precise ? Mathf.Max(normalSubsteps, shotSubsteps) : normalSubsteps;
+            if (!clipPlayed && now >= tContact - 0.32f)
+            {
+                clipPlayed = true;
+                motor.PlayShot(kickFoot == DribbleController.Foot.Derecho, tContact - now);
+            }
             UpdateBodyPlacement(now);
+            // Solo golpea el pie del tiro, con la superficie elegida y durante el golpe: la pierna de apoyo y el resto
+            // del gesto pasan junto al balón sin desviarlo
+            bool striking = now >= tSwing && now <= tContact + 0.06f && !(report.contacted && now > report.contactTime + 0.02f);
+            if (dribble != null) dribble.SetShotContact(striking ? kickFoot : (DribbleController.Foot?)null, shotType.surface == FootSurface.Empeine);
             if (now >= tEnd + 0.2f) EndGesture();
         }
 
@@ -242,18 +301,19 @@ public class ShotController : MonoBehaviour
         }
     }
 
-    /// <summary>El jugador frena y se acomoda junto al balón; tras el contacto, se detiene.</summary>
+    /// <summary>El jugador se acomoda junto al balón; tras el contacto, la carrera se le va gastando sola.</summary>
     void UpdateBodyPlacement(float now)
     {
         motor.movementOverride = true;
-        motor.overrideFacing = aim;
+        motor.overrideFacing = bodyFacing;
         if (now < tContact)
         {
             Vector3 toTarget = Flat(bodyTarget - transform.position);
             float remaining = Mathf.Max(tContact - now, 0.05f);
             motor.overrideVelocity = Vector3.ClampMagnitude(toTarget / remaining, motor.SprintSpeed);
+            runVelocity = Flat(motor.Velocity);
         }
-        else motor.overrideVelocity = Vector3.zero;
+        else motor.overrideVelocity = runVelocity * Mathf.Lerp(0.85f, 0.25f, Mathf.InverseLerp(tContact, tEnd + 0.2f, now));
     }
 
     void EndGesture()
@@ -261,7 +321,8 @@ public class ShotController : MonoBehaviour
         phase = Phase.Idle;
         ball.substeps = normalSubsteps;
         motor.movementOverride = false;
-        if (dribble != null) { dribble.suspended = false; dribble.holdTouches = false; }
+        motor.ReleaseCourse(this);
+        if (dribble != null) { dribble.suspended = dribble.holdTouches = dribble.closeControl = false; dribble.EndShotContact(); }
     }
 
     void StopTracking()
@@ -274,20 +335,76 @@ public class ShotController : MonoBehaviour
 
     // ───────────────────────────── Planificación del gesto ─────────────────────────────
 
-    void PlanShot(float now)
+    /// <summary>Punto del arco que busca, si lo tiene delante. La dirección elige el palo; sin ella, va hacia donde corre.
+    /// La potencia elige la altura, y pasada de fuerza se va por encima.</summary>
+    bool FindGoalTarget(Vector3 from, Vector3 fwd, out Vector3 target)
+    {
+        target = Vector3.zero;
+        if (!Config.aimAtGoal) return false;
+        Vector3 stick = motor.AimDirection;
+        bool pointing = stick.sqrMagnitude > 0.01f;
+        for (int side = -1; side <= 1; side += 2)
+        {
+            Vector3 to = Flat(new Vector3(0f, 0f, side * GoalLineZ) - from);
+            if (to.z * side < 1f || to.magnitude > Config.goalAimDistance) continue;
+            float body = Vector3.Angle(fwd, to), aimed = pointing ? Vector3.Angle(stick, to) : 0f;
+            if (pointing ? !(aimed < 65f || (aimed < 100f && body < 75f)) : body > 75f) continue;
+
+            float limit = GoalHalfWidth - Config.postMargin, x;
+            float corner = pointing ? Mathf.Clamp(stick.x / 0.6f, -1f, 1f) : 0f;
+            if (Mathf.Abs(corner) > 0.3f) x = corner * limit;
+            else x = fwd.z * side > 0.2f ? Mathf.Clamp(from.x + fwd.x / (fwd.z * side) * to.z * side, -limit, limit) : 0f;
+            float height = power < Config.safePower ? Mathf.Lerp(Config.lowHeight, Config.safeHeight, power / Config.safePower)
+                                                    : Mathf.Lerp(Config.safeHeight, Config.wildHeight, (power - Config.safePower) / Mathf.Max(0.01f, 1f - Config.safePower));
+            target = new Vector3(x, ball.groundHeight + height, side * GoalLineZ);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Gesto que llevaría el balón al objetivo: imagina el golpe con la misma física y corrige la dirección y la
+    /// altura del contacto. Es la intención del jugador; el error humano y el choque real vienen después.</summary>
+    void SolveGesture(BallPhysics.State at, Vector3 target, float speed, ref Vector3 n, ref Vector3 sw)
+    {
+        BallSurface boot = (kickFoot == DribbleController.Foot.Derecho ? rightBoot : leftBoot)?.GetComponent<BallSurface>();
+        float e = boot != null ? boot.restitution : 0.5f, mu = boot != null ? boot.friction : 0.55f, inv = boot != null ? boot.InverseMass : 0.5f;
+        float yaw = 0f, pitch = 0f, distance = Mathf.Max(1f, Flat(target - at.position).magnitude);
+        float lowest = -Mathf.Max(0f, shotType.elevation - 2f), highest = 10f;
+        bool lob = shotType.elevation > 25f;   // el picado conserva su altura
+        Vector3 n0 = n, sw0 = sw, lift = Vector3.Cross(n, Vector3.up).normalized;
+        const float step = 0.0025f;
+        for (int i = 0; i < 6; i++)
+        {
+            Quaternion fix = Quaternion.AngleAxis(yaw, Vector3.up) * Quaternion.AngleAxis(pitch, lift);
+            n = fix * n0;
+            sw = fix * sw0;
+            BallPhysics.State s = at;
+            float along = speed + Mathf.Max(0f, Vector3.Dot(at.velocity, sw.normalized));
+            ball.ResolveContact(ref s, n, sw.normalized * along, inv, e, mu, 0f);
+            float t = 0f, sign = Mathf.Sign(target.z - at.position.z);
+            while (t < 2.5f && (target.z - s.position.z) * sign > 0f) { ball.Integrate(ref s, step); t += step; }
+            if ((target.z - s.position.z) * sign > 0f && i > 2) break;   // no llega con esa fuerza: que salga como salga
+            yaw += Vector3.SignedAngle(Flat(s.position - at.position), Flat(target - at.position), Vector3.up);
+            if (!lob) pitch = Mathf.Clamp(pitch + Mathf.Atan2(target.y - s.position.y, distance) * Mathf.Rad2Deg, lowest, highest);
+            yaw = Mathf.Clamp(yaw, -45f, 45f);   // de primera, con el balón cruzando fuerte, hay que apuntar bastante al lado
+        }
+    }
+
+    bool PlanShot(float now)
     {
         shotType = types[Mathf.Clamp(typeIndex, 0, types.Length - 1)];
-        Vector3 fwd = Flat(transform.forward).normalized;
-        aim = motor.InputDirection.sqrMagnitude > 0.01f ? motor.InputDirection : fwd;
+        Vector3 fwd = motor.InputDirection.sqrMagnitude > 0.01f ? motor.InputDirection : Flat(transform.forward).normalized;
+        bool atGoal = FindGoalTarget(Flat(ball.CurrentState.position), fwd, out Vector3 target);
+        aim = atGoal ? Flat(target - ball.CurrentState.position).normalized
+                     : motor.AimDirection.sqrMagnitude > 0.01f ? motor.AimDirection : fwd;
         aimRight = Vector3.Cross(Vector3.up, aim);
 
-        // Instante de contacto: el primero en que el cuerpo puede llegar a su posición de tiro junto al balón
-        // (con su velocidad actual y su aceleración máxima). Si nunca puede, se intenta en el mejor momento
-        // posible igualmente, y el resultado será el que sea.
+        // Instante de contacto: el primero en que el cuerpo puede llegar a su posición de tiro junto al balón, con su
+        // velocidad actual, su aceleración y su velocidad máxima
         BallPhysics.State s = ball.CurrentState, best = s;
         Vector3 playerPos = transform.position, playerVel = Flat(motor.Velocity);
         float accel = motor.Acceleration * 1.5f;
-        float h = Time.fixedDeltaTime / normalSubsteps, t = 0f, next = minLeadTime, bestT = minLeadTime, bestScore = float.MaxValue;
+        float h = Time.fixedDeltaTime / normalSubsteps, t = 0f, next = minLeadTime, bestT = minLeadTime;
         Vector3 right0 = Vector3.Cross(Vector3.up, fwd);
         DribbleController.Foot bestFoot = preferredFoot;
         bool found = false;
@@ -305,15 +422,16 @@ public class ShotController : MonoBehaviour
                 : (lateral < 0.25f ? DribbleController.Foot.Izquierdo : DribbleController.Foot.Derecho);
             float side = f == DribbleController.Foot.Derecho ? 1f : -1f;
 
-            Vector3 target = s.position - aim * bodyBack - aimRight * side * bodySide;
-            float gap = Flat(target - (playerPos + playerVel * t)).magnitude;   // corrección que necesita el cuerpo
+            Vector3 target2 = s.position - aim * bodyBack - aimRight * side * bodySide;
+            float gap = Flat(target2 - (playerPos + playerVel * t)).magnitude;   // corrección que necesita el cuerpo
             float reachable = 0.5f * accel * t * t;
             float height = s.position.y - ball.groundHeight - ball.radius;
+            const float slack = 0.08f;   // lo que la pierna estira sin que el cuerpo llegue del todo
 
-            found = gap <= reachable && height < 0.5f;
-            float score = Mathf.Max(0f, gap - reachable) + height;
-            if (found || score < bestScore) { bestScore = score; best = s; bestT = t; bestFoot = f; }
+            found = gap <= reachable + slack && height < 0.5f && Flat(target2 - playerPos).magnitude <= motor.SprintSpeed * t + slack;
+            if (found) { best = s; bestT = t; bestFoot = f; }
         }
+        if (!found) return false;
         kickFoot = bestFoot;
         BallPhysics.State atContact = best;
         float lead = bestT;
@@ -326,6 +444,8 @@ public class ShotController : MonoBehaviour
         Vector3 nSide = Vector3.Cross(Vector3.up, n).normalized;
         sw = Quaternion.AngleAxis(-shotType.brushPitch, nSide) * sw;                   // barrido por debajo → efecto atrás
         float speed = Mathf.Lerp(shotType.minFootSpeed, shotType.maxFootSpeed, power);
+        if (atGoal) SolveGesture(atContact, target, speed, ref n, ref sw);
+        nSide = Vector3.Cross(Vector3.up, n).normalized;
         // La potencia es relativa al balón: si se aleja, el pie debe ir más rápido para el mismo golpe
         speed += Mathf.Max(0f, Vector3.Dot(atContact.velocity, sw.normalized));
 
@@ -335,6 +455,8 @@ public class ShotController : MonoBehaviour
             type = shotType.name,
             foot = kickFoot == DribbleController.Foot.Derecho ? "derecho" : "izquierdo",
             power = power,
+            atGoal = atGoal,
+            target = target,
             idealOffset = ContactOffset(-n * ball.radius)
         };
 
@@ -348,6 +470,10 @@ public class ShotController : MonoBehaviour
             n = Quaternion.AngleAxis(e1, Vector3.up) * Quaternion.AngleAxis(e2, nSide) * n;
             sw = Quaternion.AngleAxis(e1 + e3, Vector3.up) * Quaternion.AngleAxis(e2, nSide) * sw;
             float se = Gauss() * speedError * k, te = Gauss() * timingError * k;
+            // El ojo corrige el pie hasta el final: si el balón cruza, el despiste queda en unos centímetros de contacto
+            Vector3 along = Flat(sw).normalized;
+            float crossing = (Flat(atContact.velocity) - along * Vector3.Dot(Flat(atContact.velocity), along)).magnitude;
+            if (crossing > 0.1f) te = Mathf.Clamp(te, -MaxMishit / crossing, MaxMishit / crossing);
             speed *= 1f + se;
             lead = Mathf.Max(minLeadTime * 0.5f, lead + te);
             report.appliedAngleError = Mathf.Sqrt(e1 * e1 + e2 * e2);
@@ -407,8 +533,14 @@ public class ShotController : MonoBehaviour
         tSwing = tLow - curve / v;
         tEnd = tContact + followThroughTime;
         trackUntil = tContact + 6f;
+        // El cuerpo solo se abre lo que haga falta para que el golpe salga cómodo
+        float turn = Vector3.SignedAngle(fwd, aim, Vector3.up);
+        bodyFacing = Quaternion.AngleAxis(Mathf.Sign(turn) * Mathf.Max(0f, Mathf.Abs(turn) - Config.maxOpenBody), Vector3.up) * fwd;
+        runVelocity = Flat(motor.Velocity);
+        clipPlayed = false;
         phase = Phase.Executing;
         tracking = true;
+        return true;
     }
 
     Vector3 HipWorld(Vector3 bodyPos, Quaternion bodyRot) =>
@@ -521,8 +653,9 @@ public class ShotController : MonoBehaviour
             if (leftHip != null) leftHipLocal = Vector3.Lerp(leftHipLocal, inv * (leftHip.position - animator.bodyPosition), 0.1f);
         }
         if (phase != Phase.Executing) return;
-        // Los colliders del cuerpo se leen con un paso de retraso: se adelanta la trayectoria un paso
-        float t = Time.fixedTime + Time.fixedDeltaTime;
+        // Esta pose la lee el balón en el paso siguiente, y la recorre desde la anterior mientras él avanza otro paso: se
+        // adelanta dos para que el pie y el balón coincidan en el mismo instante (a 5 m/s, un paso son 5 cm)
+        float t = Time.fixedTime + 2f * Time.fixedDeltaTime;
 
         AvatarIKGoal kick = kickFoot == DribbleController.Foot.Derecho ? AvatarIKGoal.RightFoot : AvatarIKGoal.LeftFoot;
         AvatarIKGoal plant = kickFoot == DribbleController.Foot.Derecho ? AvatarIKGoal.LeftFoot : AvatarIKGoal.RightFoot;

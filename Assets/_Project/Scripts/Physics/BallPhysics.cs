@@ -14,6 +14,7 @@ using UnityEngine;
 ///  - Escala (1,1,1). El suelo NO va en obstacleMask: el césped se trata analíticamente en groundHeight.
 ///  - Recomendado: Time.fixedDeltaTime = 0.01.
 /// </summary>
+[DefaultExecutionOrder(50)]   // siempre después de los jugadores: todos predicen desde el mismo instante
 [RequireComponent(typeof(SphereCollider), typeof(Rigidbody))]
 public class BallPhysics : MonoBehaviour
 {

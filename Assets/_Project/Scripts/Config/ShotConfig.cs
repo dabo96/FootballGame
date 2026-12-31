@@ -22,6 +22,17 @@ public class ShotConfig : TuningAsset
     [Tooltip("Segundos manteniendo Espacio para llegar a potencia máxima")]
     public float chargeTime = 1f;
 
+    [Header("Puntería (lo que intenta el jugador; el resultado lo decide el golpe)")]
+    [Tooltip("Con el arco delante, la dirección elige el palo y la potencia la altura. Sin esto, tira recto hacia donde apuntas")]
+    public bool aimAtGoal = true;
+    [Tooltip("Distancia máxima (m) a la que busca el arco")] public float goalAimDistance = 40f;
+    [Tooltip("Margen (m) entre el palo y el punto al que apunta")] public float postMargin = 0.7f;
+    [Tooltip("Altura (m) a la que apunta con potencia mínima, con la de 'potencia segura' y con la máxima (se va por encima)")]
+    public float lowHeight = 0.3f, safeHeight = 1.8f, wildHeight = 3.4f;
+    [Tooltip("Por encima de esta potencia el tiro tiende a irse alto")] [Range(0.4f, 1f)] public float safePower = 0.75f;
+    [Tooltip("Cuánto (°) puede tirar hacia un lado sin girar el cuerpo")] public float maxOpenBody = 40f;
+    [Tooltip("Segundos que recuerda el tiro pedido si todavía no llega al balón")] public float buffer = 1f;
+
     [Header("Ventana de golpeo (relativa al jugador, m)")]
     public float strikeNear = 0.15f, strikeFar = 0.75f;
     [Tooltip("Lateral aceptable del balón hacia el lado del pie que golpea")]

@@ -115,8 +115,11 @@ public static class PlayerAnimatorSetup
         AnimationClip pass = PreparePassClip();
         AddKick(machine, idleState, move, PlayerMotor.KickRightState, pass, false);
         AddKick(machine, idleState, move, PlayerMotor.KickLeftState, pass, true);
-        AddRunKick(machine, idleState, move, PlayerMotor.RunKickRightState, false);
-        AddRunKick(machine, idleState, move, PlayerMotor.RunKickLeftState, true);
+        AnimationClip chip = PackClip("Chip.fbx"), strike = PackClip("strike foward jog.fbx");
+        AddRunKick(machine, idleState, move, PlayerMotor.RunKickRightState, chip, false);
+        AddRunKick(machine, idleState, move, PlayerMotor.RunKickLeftState, chip, true);
+        AddRunKick(machine, idleState, move, PlayerMotor.ShotRightState, strike, false);
+        AddRunKick(machine, idleState, move, PlayerMotor.ShotLeftState, strike, true);
         AddShuffle(controller, idleState, move);
 
         // IK Pass: los controladores mueven los pies y el cuerpo
@@ -170,10 +173,9 @@ public static class PlayerAnimatorSetup
         return LoadClip(path);
     }
 
-    /// <summary>Pase en carrera. El clip golpea con la derecha; para la izquierda se refleja.</summary>
-    static void AddRunKick(AnimatorStateMachine machine, AnimatorState idle, AnimatorState move, string name, bool mirror)
+    /// <summary>Pase en carrera y tiro. Los clips golpean con la derecha; para la izquierda se reflejan.</summary>
+    static void AddRunKick(AnimatorStateMachine machine, AnimatorState idle, AnimatorState move, string name, AnimationClip clip, bool mirror)
     {
-        AnimationClip clip = PackClip("strike foward jog.fbx");
         if (clip == null) return;
         AnimatorState state = machine.AddState(name);
         state.motion = clip;
@@ -225,7 +227,10 @@ public static class PlayerAnimatorSetup
 
     static AnimationClip PackClip(string file)
     {
-        AnimationClip clip = LoadClip(Folder + file);
+        string path = Folder + file;
+        if (AssetImporter.GetAtPath(path) is ModelImporter importer && importer.animationType != ModelImporterAnimationType.Human)
+            AnimationPackSetup.ConvertToHumanoid(importer, path);   // recién descargado
+        AnimationClip clip = LoadClip(path);
         if (clip != null && clip.isHumanMotion) return clip;
         Debug.LogWarning($"Fútbol: no puedo usar {Folder + file}. Ejecuta Fútbol > 6. Preparar pack de animaciones y repite este paso.");
         return null;

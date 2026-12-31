@@ -39,15 +39,16 @@ public class PassController : MonoBehaviour
     void Hold()
     {
         if (holding) return;
-        if (dribble.Owns) motor.HoldCourse();
-        else if (dribble.ExpectsBall) motor.HoldStill();
+        if (dribble.Owns) { motor.HoldCourse(this, dribble.BallVelocity); dribble.closeControl = true; }
+        else if (dribble.ExpectsBall) motor.HoldStill(this);
         else return;   // todavía no le llega: puede seguir moviéndose
         holding = true;
     }
 
     void Release()
     {
-        if (holding && motor != null) motor.ReleaseCourse();
+        if (holding && motor != null) motor.ReleaseCourse(this);
+        if (holding && dribble != null) dribble.closeControl = false;
         holding = false;
     }
 

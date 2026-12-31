@@ -28,12 +28,17 @@ public partial class DribbleController
     public PassConfig PassSettings => passConfig != null ? passConfig : passConfig = TuningAsset.Load<PassConfig>(PassConfig.AssetName);
 
     KickRequest kick;
-    bool kickPending, kicking, clipKick, receiving;
+    bool kickPending, kicking, clipKick, kickClipPending, receiving;
+    const float KickClipLead = 0.3f;   // con cuánta antelación empieza el gesto del pase
+    const float QuickKickLead = 0.06f; // si el balón ya está encima del pie, sale con el gesto corto
+    const float MinPush = 1.5f;        // lo mínimo (m/s) que un pase acelera el balón
+    Vector3 kickNormal;
     float kickedAt = -10f, kickSide;
     Vector3 kickHeading;   // carrera con la que se planificó el pase: se mantiene hasta golpear
     KickReport lastKick;
 
     public bool Owns => owned;
+    public Vector3 BallVelocity => ball != null ? Flat(ball.CurrentState.velocity) : Vector3.zero;
     /// <summary>Tiene un pase pedido que todavía no ha dado.</summary>
     public bool KickPending => kickPending;
     /// <summary>Está dando el pase: armando la pierna, golpeando o acompañando.</summary>
@@ -114,6 +119,8 @@ public partial class DribbleController
             }
             if (kick.receiver == null) break;
         }
+        // Un pase siempre empuja el balón: si ya rueda hacia allí casi a esa velocidad, sale un poco más fuerte
+        launch = Mathf.Max(launch, Vector3.Dot(Flat(s.velocity), dir) + MinPush);
 
         lastKick = new KickReport { receiver = kick.receiver, distance = distance, launchSpeed = launch, travelTime = time, foot = FootName(foot) };
         Vector3 change = dir * launch - Flat(s.velocity);
@@ -157,8 +164,8 @@ public partial class DribbleController
 
         Vector3 J = ball.Strike(n, u, M, e, fs.friction, transform);
         report.contacted = J != Vector3.zero;
+        if (!report.contacted) { EndTouch(); return; }   // no llegó a empujarlo: sigue pedido
         kickPending = false;
-        if (!report.contacted) return;
 
         owned = missed = false;
         kickedAt = now;

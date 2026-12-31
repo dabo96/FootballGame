@@ -84,6 +84,8 @@ public partial class DribbleController : MonoBehaviour
     /// para tirar en lugar de seguir empujándolo), pero se mantiene la protección contra choques accidentales.
     /// </summary>
     [System.NonSerialized] public bool holdTouches;
+    /// <summary>Preparando un pase o un tiro: toques cortos también en sprint.</summary>
+    [System.NonSerialized] public bool closeControl;
     /// <summary>Pie con el que se va a tirar (lo fija el ShotController al empezar a cargar).</summary>
     [System.NonSerialized] public Foot setupFoot = Foot.Derecho;
 
@@ -156,9 +158,7 @@ public partial class DribbleController : MonoBehaviour
             if (touching) { touching = false; lastEnd = now; }
             measuring = false;
             inPossession = owned = missed = trapping = kicking = false;
-            SetLegColliders(Foot.Derecho, true);
-            SetLegColliders(Foot.Izquierdo, true);
-            return;
+            return;   // qué pierna puede tocar el balón lo decide el tiro
         }
         UpdatePossession();
         if (measuring) MeasureResult(now);
@@ -190,6 +190,12 @@ public partial class DribbleController : MonoBehaviour
         if (touching)
         {
             if (kicking && kickHeading.sqrMagnitude > 0.01f) RunThroughKick();
+            // La pierna no se arma hasta que el golpe está cerca: si el balón va lejos, primero lo alcanza corriendo
+            if (kickClipPending && tContact - now <= KickClipLead)
+            {
+                kickClipPending = false;
+                clipKick = motor.PlayKick(foot == Foot.Derecho, tContact - now, kickNormal, kick.power);
+            }
             UpdateTouch(now);
             return;
         }
@@ -218,11 +224,22 @@ public partial class DribbleController : MonoBehaviour
         return Vector3.Angle(input, servedDirection) > directionTolerance;
     }
 
+    /// <summary>A qué distancia deja el balón cada toque. Mientras se prepara un pase o un tiro lo lleva corto, para que el
+    /// golpe salga en cuanto se pide.</summary>
+    float TouchDistance => closeControl ? jogDistance : Mathf.Lerp(jogDistance, sprintDistance, SprintAmount);
+
     float SprintAmount => Mathf.InverseLerp(5f, 8f, motor.TargetSpeed);
 
     /// <summary>Recorre los próximos instantes con las trayectorias previstas del balón y del jugador y planifica el
     /// toque en el primero que sirva.</summary>
     bool TryPlan(float now, bool changed)
+    {
+        if (!kickPending || motor.Velocity.magnitude < 1.5f) return TryPlan(now, changed, kickPending ? KickLead : 0f, maxLeadTime);
+        // Pase en carrera: lo normal es armar la pierna; si para entonces ya habría pasado de largo, lo da en corto
+        return TryPlan(now, changed, RunKickLead, maxLeadTime) || TryPlan(now, changed, QuickKickLead, RunKickLead);
+    }
+
+    bool TryPlan(float now, bool changed, float kickLead, float latest)
     {
         BallPhysics.State s = ball.CurrentState;
         Vector3 input = motor.InputDirection;
@@ -230,10 +247,10 @@ public partial class DribbleController : MonoBehaviour
         if (stop && Flat(s.velocity).magnitude < 0.4f) { servedDirection = Vector3.zero; return false; }   // ya está controlado
 
         bool standing = motor.Velocity.magnitude < 2.5f;   // casi parado puede pisarla hacia cualquier lado, también hacia atrás
-        float distance = Mathf.Lerp(jogDistance, sprintDistance, SprintAmount);
+        float distance = TouchDistance;
         bool incoming = IsIncoming(s);                      // viene hacia él: se controla en cuanto llega al pie
         float maxHeight = owned ? maxBallHeight : 0.45f;    // un balón que bota se puede bajar con el pie
-        float first = kickPending ? (motor.Velocity.magnitude > 1.5f ? RunKickLead : KickLead) : changed || incoming ? turnLeadTime : minLeadTime;
+        float first = kickPending ? kickLead : changed || incoming ? turnLeadTime : minLeadTime;
         float h = Time.fixedDeltaTime / ball.substeps, t = 0f;
 
         // Si hay prisa y ningún pie llega a tiempo en buena posición, se usa el primer instante posible
@@ -254,7 +271,7 @@ public partial class DribbleController : MonoBehaviour
             kickHeading = heading;
         }
         PlayerMotor.Body p = motor.Predict(first, heading);
-        for (float sample = first; sample <= maxLeadTime; sample += 0.02f)
+        for (float sample = first; sample <= latest; sample += 0.02f)
         {
             if (sample > first) motor.Advance(ref p, 0.02f, heading);
             if (hasFallback && sample > fallbackTime + (kickPending ? 0.1f : 0.2f)) break;
@@ -335,7 +352,7 @@ public partial class DribbleController : MonoBehaviour
         Vector3 fwd = stop ? p.Facing : motor.InputDirection, right = Vector3.Cross(Vector3.up, fwd);
         float lane = holdTouches ? (setupFoot == Foot.Derecho ? setupLaneOffset : -setupLaneOffset)
                                  : (preferredFoot == Foot.Derecho ? laneOffset : -laneOffset);
-        return p.position + fwd * Mathf.Lerp(jogDistance, sprintDistance, SprintAmount) + right * lane;
+        return p.position + fwd * TouchDistance + right * lane;
     }
 
     // ───────────────────────────── Parar con la suela ─────────────────────────────
@@ -538,7 +555,9 @@ public partial class DribbleController : MonoBehaviour
         tContact = now + leadTime;
         tSwing = tContact - swing;
         tEnd = tContact + (kicking ? 0.25f : followThroughTime);
-        clipKick = kicking && motor.PlayKick(foot == Foot.Derecho, leadTime, n, kick.power);
+        clipKick = false;
+        kickClipPending = kicking;
+        kickNormal = n;
         touching = true;
         struck = false;
 
@@ -686,6 +705,23 @@ public partial class DribbleController : MonoBehaviour
         bool mine = foot == Foot.Derecho ? (c == rightFootCol || c == rightShinCol || c == rightInstepCol)
                                          : (c == leftFootCol || c == leftShinCol || c == leftInstepCol);
         if (mine) { report.contacted = true; struck = true; owned = true; }
+    }
+
+    /// <summary>Durante un tiro: con qué parte de qué pie se puede tocar el balón. null = con ninguna.</summary>
+    public void SetShotContact(Foot? foot, bool instep)
+    {
+        SetLegColliders(Foot.Derecho, false);
+        SetLegColliders(Foot.Izquierdo, false);
+        if (foot == null) return;
+        bool right = foot == Foot.Derecho;
+        SetEnabled(instep ? (right ? rightInstepCol : leftInstepCol) : (right ? rightFootCol : leftFootCol), true);
+    }
+
+    /// <summary>Terminó el tiro: las piernas vuelven a ser sólidas.</summary>
+    public void EndShotContact()
+    {
+        SetLegColliders(Foot.Derecho, true);
+        SetLegColliders(Foot.Izquierdo, true);
     }
 
     void SetLegColliders(Foot f, bool enabled)
