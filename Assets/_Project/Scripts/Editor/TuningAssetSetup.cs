@@ -31,6 +31,7 @@ public static class TuningAssetSetup
         Ensure<PlayerMovementConfig>(PlayerMovementConfig.AssetName);
         Ensure<DribbleConfig>(DribbleConfig.AssetName);
         Ensure<ShotConfig>(ShotConfig.AssetName);
+        Ensure<PassConfig>(PassConfig.AssetName);
     }
 
     static void Ensure<T>(string name) where T : TuningAsset

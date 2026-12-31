@@ -6,7 +6,7 @@ using UnityEngine;
 /// <summary>
 /// Fútbol > 5. Actualizar jugador
 /// Pone en el personaje de la escena el PlayerMotor y los controladores de conducción y tiro (así se ven en el
-/// Inspector sin dar Play) y crea su Animator: parado, locomoción con cadencia variable y frenada.
+/// Inspector sin dar Play) y crea su Animator: parado, locomoción con cadencia variable, frenada y pases parado.
 /// Se puede ejecutar varias veces.
 /// </summary>
 public static class PlayerAnimatorSetup
@@ -50,9 +50,12 @@ public static class PlayerAnimatorSetup
         dribble.ball = ball; dribble.motor = motor;
         var shot = Ensure<ShotController>(go);
         if (shot.config == null) shot.config = Resources.Load<ShotConfig>(TuningAsset.ResourcesFolder + "/" + ShotConfig.AssetName);
+        if (dribble.passConfig == null) dribble.passConfig = Resources.Load<PassConfig>(TuningAsset.ResourcesFolder + "/" + PassConfig.AssetName);
+        var pass = Ensure<PassController>(go);
+        pass.motor = motor; pass.dribble = dribble;
         shot.ball = ball; shot.motor = motor; shot.dribble = dribble;
         Ensure<FixedStepInterpolator>(go);
-        EditorUtility.SetDirty(motor); EditorUtility.SetDirty(dribble); EditorUtility.SetDirty(shot);
+        EditorUtility.SetDirty(motor); EditorUtility.SetDirty(dribble); EditorUtility.SetDirty(shot); EditorUtility.SetDirty(pass);
     }
 
     static T Ensure<T>(GameObject go) where T : Component
@@ -71,6 +74,10 @@ public static class PlayerAnimatorSetup
         controller.AddParameter(PlayerMotor.MotionRateParameter, AnimatorControllerParameterType.Float);
         controller.AddParameter(PlayerMotor.MovingParameter, AnimatorControllerParameterType.Bool);
         controller.AddParameter(PlayerMotor.BrakingParameter, AnimatorControllerParameterType.Bool);
+
+        controller.AddParameter(new AnimatorControllerParameter { name = PlayerMotor.KickRateParameter, type = AnimatorControllerParameterType.Float, defaultFloat = 1f });
+        controller.AddParameter(PlayerMotor.ShuffleXParameter, AnimatorControllerParameterType.Float);
+        controller.AddParameter(PlayerMotor.ShuffleZParameter, AnimatorControllerParameterType.Float);
 
         AnimatorStateMachine machine = controller.layers[0].stateMachine;
 
@@ -104,6 +111,14 @@ public static class PlayerAnimatorSetup
         }
         Link(move, idleState, 0.15f, 0f, (PlayerMotor.MovingParameter, false));
 
+        // Pases parado: los dispara el PlayerMotor por nombre; vuelven solos
+        AnimationClip pass = PreparePassClip();
+        AddKick(machine, idleState, move, PlayerMotor.KickRightState, pass, false);
+        AddKick(machine, idleState, move, PlayerMotor.KickLeftState, pass, true);
+        AddRunKick(machine, idleState, move, PlayerMotor.RunKickRightState, false);
+        AddRunKick(machine, idleState, move, PlayerMotor.RunKickLeftState, true);
+        AddShuffle(controller, idleState, move);
+
         // IK Pass: los controladores mueven los pies y el cuerpo
         AnimatorControllerLayer[] layers = controller.layers;
         layers[0].iKPass = true;
@@ -111,6 +126,109 @@ public static class PlayerAnimatorSetup
         EditorUtility.SetDirty(controller);
         AssetDatabase.SaveAssets();
         return controller;
+    }
+
+    /// <summary>Pase parado. El clip golpea con la derecha; para la izquierda se refleja.</summary>
+    static void AddKick(AnimatorStateMachine machine, AnimatorState idle, AnimatorState move, string name, AnimationClip clip, bool mirror)
+    {
+        if (clip == null) return;
+        AnimatorState state = machine.AddState(name);
+        state.motion = clip;
+        state.mirror = mirror;
+        state.speedParameterActive = true;
+        state.speedParameter = PlayerMotor.KickRateParameter;
+        AnimatorStateTransition run = Link(state, move, 0.15f, 0f, (PlayerMotor.MovingParameter, true));
+        run.hasExitTime = true;
+        run.exitTime = 0.5f;   // no corta el golpe
+        AnimatorStateTransition rest = Link(state, idle, 0.25f, 0f);
+        rest.hasExitTime = true;
+        rest.exitTime = 0.7f;
+    }
+
+    /// <summary>"Soccer Pass": lo convierte a Humanoid si hace falta y deja en la pose el pequeño paso que da el cuerpo,
+    /// que es lo que mantiene clavado el pie de apoyo.</summary>
+    static AnimationClip PreparePassClip()
+    {
+        const string path = Folder + "Soccer Pass.fbx";
+        if (!(AssetImporter.GetAtPath(path) is ModelImporter importer))
+        {
+            Debug.LogWarning($"Fútbol: falta {path}. El pase parado se hará sin animación propia.");
+            return null;
+        }
+        if (importer.animationType != ModelImporterAnimationType.Human && !AnimationPackSetup.ConvertToHumanoid(importer, path)) return null;
+        ModelImporterClipAnimation[] clips = importer.clipAnimations;
+        if (clips == null || clips.Length == 0) clips = importer.defaultClipAnimations;
+        bool changed = false;
+        foreach (ModelImporterClipAnimation c in clips)
+        {
+            if (c.lockRootPositionXZ && c.keepOriginalPositionXZ && !c.loopTime) continue;
+            c.lockRootPositionXZ = c.keepOriginalPositionXZ = true;
+            c.loopTime = c.loopPose = false;
+            changed = true;
+        }
+        if (changed) { importer.clipAnimations = clips; importer.SaveAndReimport(); }
+        return LoadClip(path);
+    }
+
+    /// <summary>Pase en carrera. El clip golpea con la derecha; para la izquierda se refleja.</summary>
+    static void AddRunKick(AnimatorStateMachine machine, AnimatorState idle, AnimatorState move, string name, bool mirror)
+    {
+        AnimationClip clip = PackClip("strike foward jog.fbx");
+        if (clip == null) return;
+        AnimatorState state = machine.AddState(name);
+        state.motion = clip;
+        state.mirror = mirror;
+        state.speedParameterActive = true;
+        state.speedParameter = PlayerMotor.KickRateParameter;
+        // Normalmente lo saca el PlayerMotor justo después del golpe; esto es solo por si acaso
+        AnimatorStateTransition run = Link(state, move, 0.2f, 0f, (PlayerMotor.MovingParameter, true));
+        run.hasExitTime = true;
+        run.exitTime = 0.6f;
+        AnimatorStateTransition rest = Link(state, idle, 0.2f, 0f, (PlayerMotor.MovingParameter, false));
+        rest.hasExitTime = true;
+        rest.exitTime = 0.45f;
+    }
+
+    /// <summary>Pasos cortos para recolocarse mirando al balón: adelante, atrás y a los lados.</summary>
+    static void AddShuffle(AnimatorController controller, AnimatorState idle, AnimatorState move)
+    {
+        AnimationClip forward = LoadClip(Folder + "jog_anim.fbx"), back = PackClip("jog backward.fbx"),
+                      left = PackClip("jog strafe left.fbx"), right = PackClip("jog strafe right.fbx");
+        if (forward == null || back == null || left == null || right == null) return;
+        controller.AddParameter(PlayerMotor.ShufflingParameter, AnimatorControllerParameterType.Bool);
+        AnimatorState state = controller.CreateBlendTreeInController(PlayerMotor.ShuffleState, out BlendTree tree, 0);
+        tree.blendType = BlendTreeType.SimpleDirectional2D;
+        tree.blendParameter = PlayerMotor.ShuffleXParameter;
+        tree.blendParameterY = PlayerMotor.ShuffleZParameter;
+        tree.AddChild(forward, new Vector2(0f, 1f));
+        tree.AddChild(back, new Vector2(0f, -1f));
+        tree.AddChild(left, new Vector2(-1f, 0f));
+        tree.AddChild(right, new Vector2(1f, 0f));
+        state.speedParameterActive = true;
+        state.speedParameter = PlayerMotor.MotionRateParameter;
+
+        // El paso de ajuste tiene prioridad sobre correr: va primero en la lista de transiciones
+        AddFirst(idle, state, 0.1f);
+        AddFirst(move, state, 0.12f);
+        Link(state, move, 0.12f, 0f, (PlayerMotor.ShufflingParameter, false), (PlayerMotor.MovingParameter, true));
+        Link(state, idle, 0.15f, 0f, (PlayerMotor.ShufflingParameter, false), (PlayerMotor.MovingParameter, false));
+    }
+
+    static void AddFirst(AnimatorState from, AnimatorState to, float seconds)
+    {
+        AnimatorStateTransition added = Link(from, to, seconds, 0f, (PlayerMotor.ShufflingParameter, true));
+        var ordered = new System.Collections.Generic.List<AnimatorStateTransition>(from.transitions);
+        ordered.Remove(added);
+        ordered.Insert(0, added);
+        from.transitions = ordered.ToArray();
+    }
+
+    static AnimationClip PackClip(string file)
+    {
+        AnimationClip clip = LoadClip(Folder + file);
+        if (clip != null && clip.isHumanMotion) return clip;
+        Debug.LogWarning($"Fútbol: no puedo usar {Folder + file}. Ejecuta Fútbol > 6. Preparar pack de animaciones y repite este paso.");
+        return null;
     }
 
     static AnimatorStateTransition Link(AnimatorState from, AnimatorState to, float seconds, float offset, params (string name, bool value)[] conditions)

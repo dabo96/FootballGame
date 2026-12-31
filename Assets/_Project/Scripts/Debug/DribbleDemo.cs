@@ -10,7 +10,7 @@ using UnityEngine.Rendering;
 /// Cada contacto queda registrado: parte del cuerpo, velocidad del segmento, ángulo de impacto, impulso y
 /// cómo salió el balón. La traza del balón se colorea según desliza, rueda o vuela.
 ///
-/// Controles: WASD mover · Shift sprint · M cámara lenta · I control con intención · J toque largo · K pase raso · L parar
+/// Controles: WASD mover · Shift sprint · M cámara lenta · I control con intención · J toque largo · K pase · L parar · N compañero
 ///            T toques asistidos (pie virtual) · R reiniciar · C limpiar (mando: ver MatchInput)
 /// </summary>
 public class DribbleDemo : MonoBehaviour
@@ -44,6 +44,9 @@ public class DribbleDemo : MonoBehaviour
     [Header("Control con intención (personaje)")]
     [Tooltip("Añade un DribbleController al personaje: planifica toques y mueve el pie con IK")]
     public bool intentionalControl = true;
+    [Tooltip("Crea un compañero para practicar pases (tecla N)")]
+    public bool withTeammate = true;
+    GameObject teammate;
 
     [Header("Toques asistidos (pie virtual)")]
     public bool autoDribble = true;
@@ -51,7 +54,6 @@ public class DribbleDemo : MonoBehaviour
     public float touchFactor = 1.6f;
     public float touchCooldown = 0.3f;
     public float longTouchExtra = 7f;
-    public float passFootSpeed = 12f;
     public float footMass = 2f;
     [Range(0f, 1f)] public float footRestitution = 0.4f;
     public float footFriction = 0.6f;
@@ -92,7 +94,7 @@ public class DribbleDemo : MonoBehaviour
     public MatchInput Controls { get; private set; }
 
     // Entrada
-    bool wantLong, wantPass, wantStop, slowMotion;
+    bool wantLong, wantStop, slowMotion;
 
     // Traza
     class Segment { public LineRenderer line; public readonly List<Vector3> points = new List<Vector3>(); public BallMotion motion; }
@@ -149,6 +151,11 @@ public class DribbleDemo : MonoBehaviour
             shot.motor = motor;
             shot.dribble = dribble;
             shot.controls = Controls;
+
+            var pass = Ensure<PassController>(character.gameObject);
+            pass.motor = motor;
+            pass.dribble = dribble;
+            pass.controls = Controls;
         }
     }
 
@@ -179,6 +186,24 @@ public class DribbleDemo : MonoBehaviour
 
         ball.Touched += OnBallTouched;
         ResetBall();
+        if (withTeammate) ToggleTeammate();
+    }
+
+    /// <summary>Crea (o quita) un segundo jugador, copia del personaje, para practicar pase y recepción.</summary>
+    void ToggleTeammate()
+    {
+        if (teammate != null) { Destroy(teammate); teammate = null; return; }
+        if (!HasCharacter || dribble == null) return;
+        Vector3 spot = player.position + new Vector3(-4f, 0f, 10f);   // a la derecha de la pantalla y algo al fondo
+        spot.y = ball.groundHeight;
+        teammate = Instantiate(character.gameObject, spot, Quaternion.LookRotation(Vector3.ProjectOnPlane(player.position - spot, Vector3.up)));
+        teammate.name = "Companero";
+        foreach (Renderer r in teammate.GetComponentsInChildren<Renderer>()) r.material.color = new Color(1f, 0.55f, 0.35f);
+        var ai = teammate.AddComponent<TeammateDemo>();
+        ai.human = dribble;
+        ai.motor = teammate.GetComponent<PlayerMotor>();
+        ai.dribble = teammate.GetComponent<DribbleController>();
+        ai.pass = teammate.GetComponent<PassController>();
     }
 
     void OnDestroy()
@@ -227,7 +252,6 @@ public class DribbleDemo : MonoBehaviour
         if (!HasCharacter) BodyContact();
         if (autoDribble) TryDribbleTouch();
         if (wantLong) TryLongTouch();
-        if (wantPass) TryPass();
         if (wantStop) TryStop();
         AnimateFoot(Time.deltaTime);
 
@@ -243,7 +267,7 @@ public class DribbleDemo : MonoBehaviour
         Vector2 stick = Controls.Move;
         motor.SetInput(cam != null ? cam.InputRight * stick.x + cam.InputForward * stick.y : new Vector3(stick.x, 0f, stick.y), Controls.Sprint);
         wantLong = Controls.LongTouchPressed;
-        wantPass = Controls.PassPressed;
+        if (Controls.TeammatePressed) ToggleTeammate();
         wantStop = Controls.StopPressed;
         if (Controls.SlowMotionPressed) slowMotion = !slowMotion;
         if (Controls.CameraPressed && cam != null)
@@ -283,12 +307,6 @@ public class DribbleDemo : MonoBehaviour
     {
         if (!BallInReach(reach, out Vector3 toBall) || Vector3.Dot(toBall.normalized, facing) < 0f) return;
         VirtualStrike(facing, facing * (playerVelocity.magnitude + longTouchExtra), footRestitution, footFriction, footMass, "Toque largo");
-    }
-
-    void TryPass()
-    {
-        if (!BallInReach(reach, out Vector3 toBall) || Vector3.Dot(toBall.normalized, facing) < 0f) return;
-        VirtualStrike(facing, facing * passFootSpeed, 0.45f, 0.7f, footMass, "Pase raso");
     }
 
     void TryStop()
@@ -634,7 +652,7 @@ public class DribbleDemo : MonoBehaviour
         LegendRow(SlideColor, "deslizando");
         LegendRow(RollColor, "rodando");
         LegendRow(AirColor, "en el aire");
-        GUILayout.Label("WASD mover · Shift sprint · M cámara lenta · V cambiar cámara · I control\nEspacio (mantener) tirar · 1–5 tipo de golpe\nJ toque largo · K pase raso · L parar (pie virtual)\n" +
+        GUILayout.Label("WASD mover · Shift sprint · M cámara lenta · V cambiar cámara · I control\nEspacio (mantener) tirar · 1–5 tipo de golpe\nK pase raso (mantener = más fuerte) · N compañero\nJ toque largo · L parar (pie virtual)\n" +
                         "Mando: stick mover · RB/R1 sprint · X/□ tirar · cruceta ←→ tipo de golpe\n" +
                         "A/✕ pase raso · Y/△ toque largo · B/○ parar · Start reiniciar");
 

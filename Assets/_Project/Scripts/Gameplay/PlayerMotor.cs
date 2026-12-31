@@ -12,9 +12,23 @@ using UnityEngine;
 public class PlayerMotor : MonoBehaviour
 {
     public const string RunBlendParameter = "RunBlend", MotionRateParameter = "MotionRate",
-                        MovingParameter = "Moving", BrakingParameter = "Braking";
+                        MovingParameter = "Moving", BrakingParameter = "Braking",
+                        KickRightState = "PaseRasoDerecho", KickLeftState = "PaseRasoIzquierdo",
+                        RunKickRightState = "PaseCarreraDerecho", RunKickLeftState = "PaseCarreraIzquierdo", KickRateParameter = "KickRate",
+                        ShuffleState = "Ajuste", ShufflingParameter = "Shuffling", ShuffleXParameter = "ShuffleX", ShuffleZParameter = "ShuffleZ";
+    const float KickContactTime = 0.47f;      // instante del golpe en el clip "Soccer Pass", medido en el FBX
+    const float KickRate = 1.25f;             // algo más vivo que el original, para que responda antes
+    const float RunKickContactTime = 0.42f;   // ídem en "strike foward jog"
+    const float RunKickClipSpeed = 3f;        // velocidad a la que avanza ese clip mientras apoya
+    const float ShuffleClipSpeed = 2.5f;      // velocidad media de los clips de paso lateral y hacia atrás
+    const float AimGrace = 0.25f;             // una dirección pulsada hace menos de esto al pedir el pase era para apuntar
+    const float MaxKickTwist = 40f;           // cuánto gira la cadera hacia donde pasa cuando corre hacia otro lado
     static readonly int RunBlendHash = Animator.StringToHash(RunBlendParameter), MotionRateHash = Animator.StringToHash(MotionRateParameter),
                         MovingHash = Animator.StringToHash(MovingParameter), BrakingHash = Animator.StringToHash(BrakingParameter),
+                        KickRightHash = Animator.StringToHash(KickRightState), KickLeftHash = Animator.StringToHash(KickLeftState),
+                        RunKickRightHash = Animator.StringToHash(RunKickRightState), RunKickLeftHash = Animator.StringToHash(RunKickLeftState),
+                        KickRateHash = Animator.StringToHash(KickRateParameter), ShufflingHash = Animator.StringToHash(ShufflingParameter),
+                        ShuffleXHash = Animator.StringToHash(ShuffleXParameter), ShuffleZHash = Animator.StringToHash(ShuffleZParameter),
                         LocomotionHash = Animator.StringToHash("Locomocion"), LegacyGaitHash = Animator.StringToHash("Gait");
     const float BrakeAnimationSpeed = 2f;   // por debajo, detenerse no merece animación de frenada
 
@@ -35,12 +49,17 @@ public class PlayerMotor : MonoBehaviour
     public Vector3 Velocity => body.velocity;
     /// <summary>Dirección hacia la que mira el cuerpo (unitaria, horizontal).</summary>
     public Vector3 Facing => Direction(body.yaw);
-    /// <summary>Dirección pedida (unitaria) o cero si no hay entrada.</summary>
+    /// <summary>Lo que marca el stick ahora mismo, aunque la carrera esté fijada por un pase: es la puntería.</summary>
+    public Vector3 AimDirection => wish.sqrMagnitude > 0.01f ? wish.normalized : Vector3.zero;
+    /// <summary>La carrera está fijada: el stick apunta, no mueve.</summary>
+    public bool CourseHeld => courseHeld;
+    /// <summary>Dirección en la que se le pide correr (unitaria) o cero si no hay entrada.</summary>
     public Vector3 InputDirection { get; private set; }
     /// <summary>Velocidad pedida (0 si no hay entrada).</summary>
     public float TargetSpeed { get; private set; }
     /// <summary>Está frenando para darse la vuelta.</summary>
     public bool IsReversing => body.reversing;
+    public bool WantsSprint => sprint && TargetSpeed > 0f;
     public float SprintSpeed => Config.sprintSpeed;
     public float Acceleration => Config.acceleration;
 
@@ -49,13 +68,17 @@ public class PlayerMotor : MonoBehaviour
     [System.NonSerialized] public Vector3 overrideVelocity, overrideFacing;
 
     Body body;
-    bool guided;
-    Vector3 guideVelocity;
+    bool guided, facingHeld, shuffling;
+    Vector3 guideVelocity, lookDirection;
+    bool kickPlaying, runKick, kickRight;
+    float kickContactAt = -10f, kickExitAt, kickTwist, kickTwistTarget;
     float motionRate = 1f, cycleLength = 0.6f;
 
     Animator animator;
-    bool hasLocomotion, hasLegacyGait, braking;
-    Vector3 wish, smoothedAcceleration;
+    bool hasLocomotion, hasLegacyGait, hasShuffle, braking;
+    Vector3 wish, smoothedAcceleration, trackedWish, settledWish, course;
+    float wishChangedAt = -10f;
+    bool courseHeld;
     bool sprint;
 
     /// <summary>Intención de movimiento: dirección en el césped con magnitud 0–1 y si quiere correr a tope.</summary>
@@ -66,24 +89,95 @@ public class PlayerMotor : MonoBehaviour
         sprint = wantsSprint;
     }
 
+    /// <summary>
+    /// Sigue con la carrera que llevaba y deja el stick libre para apuntar, hasta ReleaseCourse. Si la dirección acaba de
+    /// cambiar, ese cambio ya era la puntería: vale la carrera anterior.
+    /// </summary>
+    public void HoldCourse()
+    {
+        if (courseHeld) return;
+        TrackWish(Time.fixedTime);
+        course = Time.fixedTime - wishChangedAt < AimGrace ? settledWish : wish;
+        // Si el cuerpo ya había girado de verdad, continúa por donde va en vez de volver atrás
+        if (course.sqrMagnitude > 0.01f && Velocity.magnitude > 1.5f && Vector3.Angle(course, Velocity) > 60f)
+            course = Velocity.normalized * course.magnitude;
+        courseHeld = true;
+    }
+
+    /// <summary>Espera en el sitio (p. ej. un pase de primera) con el stick libre para apuntar.</summary>
+    public void HoldStill() { course = Vector3.zero; courseHeld = true; }
+
+    public void ReleaseCourse() => courseHeld = false;
+
+    void TrackWish(float now)
+    {
+        if ((wish - trackedWish).sqrMagnitude > 0.04f)
+        {
+            if (now - wishChangedAt >= AimGrace) settledWish = trackedWish;   // pasar por la diagonal no cuenta como carrera
+            wishChangedAt = now;
+            trackedWish = wish;
+        }
+        else if (now - wishChangedAt >= AimGrace) settledWish = trackedWish;
+    }
+
     /// <summary>Durante el próximo paso corre con esta velocidad en lugar de la pedida (la conducción lo usa para llegar al balón).
     /// Respeta los mismos límites de aceleración y giro.</summary>
-    public void Guide(Vector3 velocity) { guided = true; guideVelocity = velocity; }
+    public void Guide(Vector3 velocity) { guided = true; facingHeld = shuffling = false; guideVelocity = velocity; }
+
+    /// <summary>Durante el próximo paso corre con esta velocidad mirando hacia 'facing', aunque no sea hacia donde va.</summary>
+    public void Carry(Vector3 velocity, Vector3 facing) { guided = facingHeld = true; shuffling = false; guideVelocity = velocity; lookDirection = facing; }
+
+    /// <summary>Durante el próximo paso se recoloca a pasos cortos sin dejar de mirar hacia 'facing'.</summary>
+    public void Shuffle(Vector3 velocity, Vector3 facing) { guided = facingHeld = shuffling = true; guideVelocity = velocity; lookDirection = facing; }
+
+    /// <summary>Si en el próximo paso está quieto, gira para mirar hacia allí.</summary>
+    public void LookAt(Vector3 direction) { lookDirection = direction; }
+
+    /// <summary>Reproduce el pase (parado o en carrera) con ese pie para que el contacto caiga dentro de 'lead' segundos.
+    /// 'power' (0–1) alarga el acompañamiento de la pierna. False si el Animator no tiene el clip: entonces el gesto lo
+    /// hace solo la IK.</summary>
+    public bool PlayKick(bool rightFoot, float lead, Vector3 direction, float power)
+    {
+        if (animator == null) return false;
+        bool running = Velocity.magnitude > 1.5f;
+        int state = running ? (rightFoot ? RunKickRightHash : RunKickLeftHash) : (rightFoot ? KickRightHash : KickLeftHash);
+        if (!animator.HasState(0, state)) return false;
+        kickContactAt = Time.fixedTime + lead;
+        kickPlaying = true;
+        runKick = running;
+        kickRight = rightFoot;
+        // En carrera el clip va a su ritmo, para que el pie de apoyo no patine. Empieza donde haga falta para que el golpe
+        // caiga a tiempo; si sobra tiempo, se ve el gesto entero
+        float contact = running ? RunKickContactTime : KickContactTime;
+        float rate = running ? Mathf.Clamp(Velocity.magnitude / RunKickClipSpeed, 1f, 1.6f) : KickRate;
+        rate = Mathf.Min(rate, contact / Mathf.Max(0.01f, lead));
+        animator.SetFloat(KickRateHash, rate);
+        animator.CrossFadeInFixedTime(state, 0.08f, 0, Mathf.Max(0f, contact - lead * rate));
+        kickExitAt = kickContactAt + (running ? Mathf.Lerp(0.05f, 0.14f, power) : 0.12f);   // un pase no levanta la pierna como un tiro
+        kickTwistTarget = 0f;
+        if (running) kickTwistTarget = Mathf.Clamp(Vector3.SignedAngle(Facing, direction, Vector3.up), -MaxKickTwist, MaxKickTwist);
+        return true;
+    }
 
     /// <summary>Dónde estará el cuerpo dentro de 'time' segundos si se mantiene la intención actual.</summary>
-    public Body Predict(float time)
+    public Body Predict(float time) => Predict(time, InputDirection * TargetSpeed);
+
+    /// <summary>Igual, pero suponiendo que quiere ir a 'desired' en lugar de a lo que pide ahora.</summary>
+    public Body Predict(float time, Vector3 desired)
     {
         Body b = body;
         b.position = transform.position;
-        Advance(ref b, time);
+        Advance(ref b, time, desired);
         return b;
     }
 
     /// <summary>Adelanta una predicción otros 'time' segundos (más barato que volver a predecir desde el principio).</summary>
-    public void Advance(ref Body b, float time)
+    public void Advance(ref Body b, float time) => Advance(ref b, time, InputDirection * TargetSpeed);
+
+    public void Advance(ref Body b, float time, Vector3 desired)
     {
         const float step = 0.02f;
-        for (float t = 0f; t < time - 1e-4f; t += step) Step(ref b, InputDirection * TargetSpeed, Config, Mathf.Min(step, time - t));
+        for (float t = 0f; t < time - 1e-4f; t += step) Step(ref b, desired, Config, Mathf.Min(step, time - t));
     }
 
     /// <summary>Fase de la zancada dentro de 'time' segundos (0–1) y su duración. False si no está corriendo.</summary>
@@ -108,6 +202,7 @@ public class PlayerMotor : MonoBehaviour
         {
             if (p.nameHash == MotionRateHash) hasLocomotion = true;
             if (p.nameHash == LegacyGaitHash) hasLegacyGait = true;
+            if (p.nameHash == ShufflingHash) hasShuffle = true;
         }
         if (!hasLocomotion)
             Debug.LogWarning("PlayerMotor: el Animator es el antiguo y los pies patinarán. Ejecuta Fútbol > 5. Actualizar jugador.", this);
@@ -117,15 +212,17 @@ public class PlayerMotor : MonoBehaviour
     {
         float dt = Time.fixedDeltaTime;
         PlayerMovementConfig c = Config;
-        bool hasInput = wish.sqrMagnitude > 0.01f;
-        InputDirection = hasInput ? wish.normalized : Vector3.zero;
-        TargetSpeed = hasInput ? (sprint ? c.sprintSpeed : c.jogSpeed) * wish.magnitude : 0f;
+        TrackWish(Time.fixedTime);
+        Vector3 run = courseHeld ? course : wish;
+        bool hasInput = run.sqrMagnitude > 0.01f;
+        InputDirection = hasInput ? run.normalized : Vector3.zero;
+        TargetSpeed = hasInput ? (sprint ? c.sprintSpeed : c.jogSpeed) * run.magnitude : 0f;
 
         Vector3 before = body.velocity;
         body.position = transform.position;
         if (movementOverride)
         {
-            body.reversing = false;
+            body.reversing = facingHeld = shuffling = false;
             body.velocity = Vector3.MoveTowards(body.velocity, overrideVelocity, c.acceleration * 1.5f * dt);
             if (overrideFacing.sqrMagnitude > 0.01f) body.yaw = Mathf.MoveTowardsAngle(body.yaw, Yaw(overrideFacing), c.turnSpeed * dt);
             body.position += body.velocity * dt;
@@ -134,13 +231,19 @@ public class PlayerMotor : MonoBehaviour
         {
             Vector3 desired = guided ? guideVelocity : InputDirection * TargetSpeed;
             hasInput = desired.sqrMagnitude > 0.01f;   // corriendo hacia el balón no es frenar, aunque se haya soltado el stick
+            float yaw = body.yaw;
             Step(ref body, desired, c, dt);
+            if (facingHeld)
+                body.yaw = Mathf.Repeat(Mathf.MoveTowardsAngle(yaw, Yaw(lookDirection), c.turnSpeed * dt), 360f);
+            else if (!hasInput && lookDirection.sqrMagnitude > 0.01f && body.velocity.magnitude < 1.5f)
+                body.yaw = Mathf.Repeat(Mathf.MoveTowardsAngle(body.yaw, Yaw(lookDirection), c.turnSpeed * dt), 360f);
         }
-        guided = false;
+        lookDirection = Vector3.zero;
 
         transform.SetPositionAndRotation(body.position, Quaternion.Euler(0f, body.yaw, 0f));
         smoothedAcceleration = Vector3.Lerp(smoothedAcceleration, (Velocity - before) / dt, 1f - Mathf.Exp(-dt / 0.06f));
         UpdateAnimator(c, hasInput, dt);
+        guided = facingHeld = shuffling = false;
     }
 
     // ───────────────────────────── Simulación ─────────────────────────────
@@ -218,7 +321,7 @@ public class PlayerMotor : MonoBehaviour
         }
 
         // Frenada: se activa yendo rápido y se mantiene hasta casi detenerse o volver a pedir dirección
-        bool wantsBrake = !movementOverride && (IsReversing || !hasInput);
+        bool wantsBrake = !movementOverride && !shuffling && (IsReversing || !hasInput);
         braking = wantsBrake && (braking ? speed > 0.2f : speed > BrakeAnimationSpeed);
 
         float blend = Mathf.Clamp01((speed - c.jogClipSpeed) / Mathf.Max(0.01f, c.runClipSpeed - c.jogClipSpeed));
@@ -228,6 +331,30 @@ public class PlayerMotor : MonoBehaviour
         animator.SetFloat(MotionRateHash, motionRate);
         animator.SetBool(MovingHash, speed > 0.4f || (hasInput && !movementOverride));
         animator.SetBool(BrakingHash, braking);
+
+        // Pasos de ajuste: las piernas van hacia donde se desplaza, el cuerpo sigue mirando al balón
+        bool steps = hasShuffle && shuffling && speed > 0.3f;
+        if (hasShuffle) animator.SetBool(ShufflingHash, steps);
+        if (steps)
+        {
+            Vector3 local = Quaternion.Inverse(transform.rotation) * (Velocity / speed);
+            animator.SetFloat(ShuffleXHash, local.x, 0.06f, dt);
+            animator.SetFloat(ShuffleZHash, local.z, 0.06f, dt);
+            motionRate = Mathf.Clamp(speed / ShuffleClipSpeed, 0.6f, 1.8f);
+            animator.SetFloat(MotionRateHash, motionRate);
+        }
+
+        // Tras el golpe, si sigue o echa a correr, entra en la zancada con esa pierna delante, que es donde la dejó el pase.
+        // Si se queda quieto, el gesto termina solo
+        float now = Time.fixedTime;
+        if (kickPlaying && now >= kickExitAt)
+        {
+            bool leaves = hasInput || speed > 0.4f;
+            if (leaves) animator.CrossFadeInFixedTime(LocomotionHash, 0.2f, 0, (kickRight ? 0.75f : 0.25f) * cycleLength);
+            if (leaves || runKick || now > kickContactAt + 0.8f) kickPlaying = false;
+        }
+        float twist = kickPlaying && runKick ? kickTwistTarget : 0f;
+        kickTwist = Mathf.MoveTowards(kickTwist, twist, 200f * dt);
     }
 
     /// <summary>Ritmo de reproducción con el que los pies apoyados van a la velocidad del suelo. Al mezclar dos clips,
@@ -242,7 +369,9 @@ public class PlayerMotor : MonoBehaviour
     /// <summary>Inclina el cuerpo hacia donde acelera: adelante al arrancar, atrás al frenar y hacia dentro en las curvas.</summary>
     void OnAnimatorIK(int layerIndex)
     {
-        if (layerIndex != 0 || movementOverride || Config.maxLean <= 0f) return;
+        if (layerIndex != 0 || movementOverride) return;
+        if (Mathf.Abs(kickTwist) > 0.1f) animator.bodyRotation = Quaternion.AngleAxis(kickTwist, Vector3.up) * animator.bodyRotation;
+        if (Config.maxLean <= 0f) return;
         float amount = Mathf.Clamp01(smoothedAcceleration.magnitude / Mathf.Max(1f, Config.acceleration));
         if (amount < 0.02f) return;
         Quaternion lean = Quaternion.AngleAxis(Config.maxLean * amount, Vector3.Cross(Vector3.up, smoothedAcceleration.normalized));

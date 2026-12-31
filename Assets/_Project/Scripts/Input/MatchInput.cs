@@ -9,13 +9,13 @@ using UnityEngine.InputSystem;
 ///  Sprint             Shift             RB / R1 o RT / R2
 ///  Tirar (mantener)   Espacio           X / □
 ///  Tipo de golpe      1–5               cruceta ← →
-///  Pase raso          K                 A / ✕
+///  Pase raso          K                 A / ✕   (mantener = más fuerte)
 ///  Toque largo        J                 Y / △
 ///  Parar              L                 B / ○
 ///  Reiniciar balón    R                 Start / Options
 ///  Cámara lenta       M                 Select / Share
 ///  Cambiar cámara     V                 pulsar stick derecho
-///  Pruebas            I control con intención · T toques asistidos · C limpiar
+///  Pruebas            N compañero sí/no · I control con intención · T toques asistidos · C limpiar
 /// </summary>
 [DefaultExecutionOrder(-500)]   // leer antes que los scripts que consumen la entrada
 public class MatchInput : MonoBehaviour
@@ -26,6 +26,8 @@ public class MatchInput : MonoBehaviour
     public bool ShootPressed { get; private set; }
     public bool ShootReleased { get; private set; }
     public bool PassPressed { get; private set; }
+    public bool PassReleased { get; private set; }
+    public bool TeammatePressed { get; private set; }
     public bool LongTouchPressed { get; private set; }
     public bool StopPressed { get; private set; }
     public bool ResetPressed { get; private set; }
@@ -41,7 +43,7 @@ public class MatchInput : MonoBehaviour
 
     // NonSerialized: si se recompila con el juego en marcha quedan en null y OnEnable las reconstruye
     [System.NonSerialized] InputActionMap map;
-    [System.NonSerialized] InputAction move, sprint, shoot, pass, longTouch, stop, reset, slowMotion, camera, toggleControl, toggleAssist, clear, previousType, nextType;
+    [System.NonSerialized] InputAction move, sprint, shoot, pass, longTouch, stop, reset, slowMotion, camera, toggleControl, toggleAssist, clear, teammate, previousType, nextType;
     [System.NonSerialized] readonly InputAction[] typeKeys = new InputAction[5];
 
     void Build()
@@ -66,6 +68,7 @@ public class MatchInput : MonoBehaviour
         camera = Button("Camara", "<Keyboard>/v", "<Gamepad>/rightStickPress");
         toggleControl = Button("Control con intencion", "<Keyboard>/i");
         toggleAssist = Button("Toques asistidos", "<Keyboard>/t");
+        teammate = Button("Companero", "<Keyboard>/n");
         clear = Button("Limpiar", "<Keyboard>/c");
         previousType = Button("Golpe anterior", "<Gamepad>/dpad/left");
         nextType = Button("Golpe siguiente", "<Gamepad>/dpad/right");
@@ -95,6 +98,8 @@ public class MatchInput : MonoBehaviour
         ShootPressed = shoot.WasPressedThisFrame();
         ShootReleased = shoot.WasReleasedThisFrame();
         PassPressed = pass.WasPressedThisFrame();
+        PassReleased = pass.WasReleasedThisFrame();
+        TeammatePressed = teammate.WasPressedThisFrame();
         LongTouchPressed = longTouch.WasPressedThisFrame();
         StopPressed = stop.WasPressedThisFrame();
         ResetPressed = reset.WasPressedThisFrame();

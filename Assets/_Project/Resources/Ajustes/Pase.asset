@@ -1,0 +1,29 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 22e41231b05db3442b8bb2fbc65ebfd9, type: 3}
+  m_Name: Pase
+  m_EditorClassIdentifier: Futbol.Runtime::PassConfig
+  tapTime: 0.15
+  chargeTime: 0.6
+  buffer: 1
+  searchAngle: 45
+  maxDistance: 45
+  minArrivalSpeed: 5
+  maxArrivalSpeed: 11
+  minFreeDistance: 8
+  maxFreeDistance: 30
+  maxLaunchSpeed: 28
+  angleError: 1
+  speedError: 0.03
+  weakFootFactor: 1.4
+  receiveRange: 2.5
+  receiveError: 0.3

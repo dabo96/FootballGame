@@ -78,6 +78,10 @@ public class BallPhysics : MonoBehaviour
     public event Action<Collider, Vector3, Vector3> Touched;
 
     public State CurrentState => state;
+    /// <summary>Último jugador que tocó el balón (null si nadie desde que se colocó).</summary>
+    public Transform LastTouch { get; private set; }
+    /// <summary>A quién va dirigido el pase en curso; se borra con el siguiente toque.</summary>
+    [NonSerialized] public Transform intendedReceiver;
     public float Inertia => inertiaFactor * mass * radius * radius;
     float Area => Mathf.PI * radius * radius;
 
@@ -264,6 +268,11 @@ public class BallPhysics : MonoBehaviour
 
             Vector3 J = ResolveContact(ref s, n, surfaceVel, invOther, e, mu, restingSpeed);
             if (J == Vector3.zero) continue;
+            if (J.sqrMagnitude > 0.0025f)   // roces aparte
+            {
+                Animator owner = other.GetComponentInParent<Animator>();
+                RegisterTouch(owner != null ? owner.transform : null);
+            }
             if (dynamicBody && !animated) body.AddForceAtPosition(-J, contactPoint, ForceMode.Impulse);
             Touched?.Invoke(other, contactPoint, J);
         }
@@ -273,16 +282,19 @@ public class BallPhysics : MonoBehaviour
 
     /// <summary>Golpe con un "pie virtual": útil para pruebas o para un sistema de tiro sin colliders.</summary>
     public Vector3 Strike(Vector3 contactNormal, Vector3 footVelocity, float footEffectiveMass,
-                          float restitution, float friction)
+                          float restitution, float friction, Transform by = null)
     {
         float invOther = footEffectiveMass > 0f ? 1f / footEffectiveMass : 0f;
-        return ResolveContact(ref state, contactNormal.normalized, footVelocity, invOther, restitution, friction, 0f);
+        Vector3 J = ResolveContact(ref state, contactNormal.normalized, footVelocity, invOther, restitution, friction, 0f);
+        if (J != Vector3.zero) RegisterTouch(by);
+        return J;
     }
 
     /// <summary>Balón bajo la suela: rueda con el pie hacia 'velocity', con un cambio máximo por llamada (m/s).
     /// Es un contacto sostenido, no un golpe. Devuelve el impulso aplicado.</summary>
-    public Vector3 RollUnderFoot(Vector3 velocity, float maxChange)
+    public Vector3 RollUnderFoot(Vector3 velocity, float maxChange, Transform by = null)
     {
+        RegisterTouch(by);
         Vector3 before = state.velocity;
         Vector3 h = Vector3.MoveTowards(new Vector3(before.x, 0f, before.z), new Vector3(velocity.x, 0f, velocity.z), maxChange);
         state.velocity = new Vector3(h.x, Mathf.Min(before.y, 0f), h.z);
@@ -290,8 +302,18 @@ public class BallPhysics : MonoBehaviour
         return mass * (state.velocity - before);
     }
 
+    /// <summary>El balón, casi quieto, pasa a ser de este jugador sin llegar a tocarlo.</summary>
+    public void Claim(Transform by) => RegisterTouch(by);
+
+    void RegisterTouch(Transform by)
+    {
+        intendedReceiver = null;
+        if (by != null) LastTouch = by;
+    }
+
     public void Teleport(Vector3 position)
     {
+        LastTouch = intendedReceiver = null;
         state = default;
         state.position = position;
         state.rotation = transform.rotation;

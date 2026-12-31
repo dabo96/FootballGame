@@ -102,6 +102,7 @@ public class ShotController : MonoBehaviour
     BoxCollider rightInstepBox, leftInstepBox;
     float chargeStart, power;
     bool releaseRequested;
+    float pressedAt = -1f, releasedAt = -1f;
     int normalSubsteps;
 
     // Plan del tiro
@@ -181,22 +182,31 @@ public class ShotController : MonoBehaviour
     void Update()
     {
         ReadInput();
-        if (phase == Phase.Charging) power = Mathf.Clamp01((Time.time - chargeStart) / chargeTime);
+        if (phase == Phase.Charging && !releaseRequested) power = Mathf.Clamp01((Time.time - chargeStart) / chargeTime);
     }
 
     void ReadInput()
     {
         MatchInput input = controls;
         if (input == null) return;
-        bool down = input.ShootPressed, up = input.ShootReleased;
+        if (input.ShootPressed) { pressedAt = Time.time; releasedAt = -1f; }
+        if (input.ShootReleased) releasedAt = Time.time;
+        // Memoria del botón: si se pulsó mientras terminaba otro gesto, el tiro empieza en cuanto puede
+        bool down = pressedAt >= 0f && Time.time - pressedAt < 0.35f, up = releasedAt >= 0f;
         if (input.ShotTypeKey >= 0 && input.ShotTypeKey < types.Length) typeIndex = input.ShotTypeKey;
         if (input.ShotTypeStep != 0) typeIndex = (typeIndex + input.ShotTypeStep + types.Length) % types.Length;
         if (down && phase == Phase.Idle)
         {
-            phase = Phase.Charging; chargeStart = Time.time; power = 0f; tracking = false;
+            phase = Phase.Charging; chargeStart = pressedAt; power = 0f; tracking = false;
+            pressedAt = -1f;
+            if (dribble != null) dribble.CancelKick();
             if (dribble != null) { dribble.holdTouches = true; dribble.setupFoot = preferredFoot; }   // al cargar, se perfila
         }
-        if (up && phase == Phase.Charging) releaseRequested = true;
+        if (up && phase == Phase.Charging)
+        {
+            if (!releaseRequested) power = Mathf.Clamp01((releasedAt - chargeStart) / chargeTime);
+            releaseRequested = true;
+        }
     }
 
     void FixedUpdate()
@@ -616,7 +626,7 @@ public class ShotController : MonoBehaviour
 
     void OnGUI()
     {
-        if (typeNames == null || types.Length == 0) return;
+        if (controls == null || typeNames == null || types.Length == 0) return;   // solo el jugador humano muestra el panel
         if (typeNames.Length != types.Length) RefreshTypeNames();   // se añadieron o quitaron tipos en el asset
         DrawChargeBar();
         float w = 300f;

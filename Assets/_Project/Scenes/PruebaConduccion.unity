@@ -6328,6 +6328,9 @@ PrefabInstance:
     - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: acb43daa837beb94b8edcddea1317cfe, type: 3}
       insertIndex: -1
       addedObject: {fileID: 1783783012}
+    - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: acb43daa837beb94b8edcddea1317cfe, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 1783783016}
   m_SourcePrefab: {fileID: 100100000, guid: acb43daa837beb94b8edcddea1317cfe, type: 3}
 --- !u!95 &686261751 stripped
 Animator:
@@ -8838,11 +8841,11 @@ MonoBehaviour:
   bodyRadius: 0.25
   reach: 0.8
   intentionalControl: 1
+  withTeammate: 1
   autoDribble: 0
   touchFactor: 1.6
   touchCooldown: 0.3
   longTouchExtra: 7
-  passFootSpeed: 12
   footMass: 2
   footRestitution: 0.4
   footFriction: 0.6
@@ -15049,6 +15052,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: a972396d31691c347991748e0cc23024, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Futbol.Runtime::DribbleController
+  passConfig: {fileID: 11400000, guid: d7784cd6b2c56e146b2f20ec91eec34b, type: 2}
   ball: {fileID: 559368159}
   motor: {fileID: 1783783015}
   controlEnabled: 1
@@ -15066,6 +15070,20 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Futbol.Runtime::PlayerMotor
   config: {fileID: 11400000, guid: 372344a4acb5f2e49b7521e3624dc6da, type: 2}
+--- !u!114 &1783783016
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1783783010}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3a0fbb7ee2e4d624b9ae8448f060ddbf, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Futbol.Runtime::PassController
+  motor: {fileID: 1783783015}
+  dribble: {fileID: 1783783014}
 --- !u!1 &1787565676
 GameObject:
   m_ObjectHideFlags: 0
